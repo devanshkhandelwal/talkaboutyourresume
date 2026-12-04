@@ -195,8 +195,13 @@ export default function InterviewPage() {
   const finishRef = useRef(finish);
   finishRef.current = finish;
 
+  // Set when the page goes away, so a join() still starting doesn't carry on without it.
+  const unmounted = useRef(false);
   useEffect(() => {
+    // Reset on mount: React's development double-mount runs the cleanup once first.
+    unmounted.current = false;
     return () => {
+      unmounted.current = true;
       timers.current.forEach(clearTimeout);
       agentRef.current?.stop();
       camStream.current?.getTracks().forEach((t) => t.stop());
@@ -237,6 +242,8 @@ export default function InterviewPage() {
         body: JSON.stringify({ profile: ready, noResume: failed, interviewerId, questions, retryTopic, mode, relay: new URLSearchParams(window.location.search).get("relay") === "1" }),
       });
       const data = await res.json();
+      // Left the page while the session was being set up: don't open the mic or a voice session.
+      if (unmounted.current) return;
       if (!res.ok) throw new Error(data.error || "Couldn't start the interview.");
 
       // The app decides when to move on and the model words it (lib/interviewControl.ts).
@@ -300,7 +307,11 @@ export default function InterviewPage() {
           step === "warn" ? SILENCE_LINES.warn : muted ? SILENCE_LINES.nudgeMuted : wrapping.current ? SILENCE_LINES.nudgeClosing : SILENCE_LINES.nudge,
       });
       agentRef.current = agent;
-      await agent.start(data.voice);
+      // False if the page's cleanup stopped the agent while it was starting.
+      if (!(await agent.start(data.voice)) || unmounted.current) {
+        agent.stop();
+        return;
+      }
       costLedger.startInterview();
       startedAt.current = Date.now();
       setPhase("live");
@@ -318,6 +329,7 @@ export default function InterviewPage() {
     } catch (err) {
       agentRef.current?.stop();
       agentRef.current = null;
+      if (unmounted.current) return;
       const msg =
         err instanceof DOMException && err.name === "NotAllowedError"
           ? "We need microphone access for the interview. Allow it in your browser and try again."
