@@ -116,7 +116,13 @@ export class InterviewAgent {
 
   constructor(private events: AgentEvents) {}
 
-  async start(conn: VoiceConnection) {
+  /**
+   * Opens the mic, the audio graph and the voice connection. Resolves false if
+   * stop() was called first or while it was waiting (the page closed mid-start);
+   * whatever it had acquired by then is released, so no mic or session is left open.
+   */
+  async start(conn: VoiceConnection): Promise<boolean> {
+    if (this.ended) return false;
     this.conn = conn;
     // Direct mode carries the Settings, so the think config is here to swap directives
     // in and out; through the relay, the server holds it and does the swap (RelaySteer).
@@ -127,9 +133,12 @@ export class InterviewAgent {
     this.mic = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
+    if (this.ended) return this.release();
     this.ctx = new AudioContext();
     await this.ctx.resume();
+    if (this.ended) return this.release();
     await this.ctx.audioWorklet.addModule("/mic-processor.js");
+    if (this.ended) return this.release();
     const source = this.ctx.createMediaStreamSource(this.mic);
     this.node = new AudioWorkletNode(this.ctx, "mic-processor");
     source.connect(this.node);
@@ -156,6 +165,16 @@ export class InterviewAgent {
       if (this.ws?.readyState !== WebSocket.OPEN) return;
       this.ws.send(ev.data);
     };
+    return true;
+  }
+
+  /** Frees the mic and the audio context; for a start() that stop() overtook. */
+  private release(): false {
+    this.mic?.getTracks().forEach((t) => t.stop());
+    this.mic = null;
+    void this.ctx?.close().catch(() => {});
+    this.ctx = null;
+    return false;
   }
 
   private relayUrl(part: number) {
