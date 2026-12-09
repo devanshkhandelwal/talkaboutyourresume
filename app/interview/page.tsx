@@ -578,8 +578,8 @@ export default function InterviewPage() {
               Join interview
             </button>
             <div style={{ position: "relative" }}>
-              <p style={{ margin: 0, fontSize: 13, color: "var(--inv-ink-3)" }}>
-                Recorded on this device only, so you can replay it afterwards.{" "}
+              <p style={{ margin: 0, maxWidth: 420, fontSize: 13, color: "var(--inv-ink-3)" }}>
+                Your voice streams through our server to Deepgram to run the call. A recording is saved on this device only. If anyone else is in the room, let them know.{" "}
                 <button
                   type="button"
                   aria-expanded={privacyOpen}
@@ -721,9 +721,12 @@ function PrivacyCard({ onClose }: { onClose: () => void }) {
         </button>
       </div>
       <ul style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 8, fontSize: 14, lineHeight: 1.45, color: "#33363d" }}>
-        <li>Your voice is streamed to Deepgram only to run this conversation.</li>
+        <li>Your voice streams through our server to Deepgram to run this call. Deepgram sends the conversation and parts of your resume to Anthropic&apos;s Claude, which plays the interviewer. We opt out of Deepgram using it to improve their models.</li>
+        <li>During the call our server keeps the conversation so the interviewer can follow it, and deletes it when the call ends.</li>
         <li>The recording stays in this browser tab so you can replay or download it. It isn&apos;t uploaded to us.</li>
-        <li>Your resume and transcript go to Anthropic to ask questions and write feedback. During the call our server keeps the conversation so the interviewer can follow it, and deletes it when the call ends.</li>
+        <li>After the call, the transcript goes to Anthropic to write your feedback. We don&apos;t keep the full transcript or your resume.</li>
+        <li>If you&apos;re signed in, your score and feedback are saved to your profile when the results load. You can remove it there or from your profile.</li>
+        <li>If anyone else is in the room, they may be heard. Let them know first.</li>
         <li>Nothing is shared with employers.</li>
       </ul>
       <a href="/privacy" target="_blank" rel="noopener" style={{ display: "inline-block", marginTop: 12, fontSize: 13, color: "#1f3fd1" }}>

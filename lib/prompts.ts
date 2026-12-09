@@ -2,6 +2,7 @@ import { CRISIS_LINE, CRISIS_NEXT_SCREEN_LINE } from "./crisis";
 import { MOVE_ON_LINES } from "./interviewControl";
 import type { Interviewer } from "./interviewers";
 import type { ResumeProfile } from "./types";
+import { firstName } from "./redact";
 
 function shuffle<T>(items: T[]): T[] {
   const a = [...items];
@@ -65,7 +66,7 @@ function resumeBlock(profile: ResumeProfile, cap?: number, topicCount = 5): stri
     ? `\nThings on the resume that look inconsistent or vague (ask about at most one, naturally):\n- ${flagList.join("\n- ")}`
     : "";
   return `<candidate_resume>
-Name: ${profile.name ?? "unknown"}
+Name: ${firstName(profile.name) ?? "unknown"}
 Summary: ${clip(profile.headline)}
 Topics:
 ${topicLines}${flags}

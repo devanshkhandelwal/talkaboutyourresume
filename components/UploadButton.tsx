@@ -90,6 +90,11 @@ export function UploadButton({
       <p style={{ margin: "10px 0 0", fontSize: 14, color: variant === "dark" ? "var(--upload-hint, var(--ink-3))" : "var(--inv-ink-3)" }}>
         PDF or DOCX, up to 4 MB. No account needed.
       </p>
+      {/* Next to every upload button: the resume goes to Anthropic as soon as a file is picked. */}
+      <p className="upload-consent" style={{ margin: "6px 0 0", maxWidth: 480, fontSize: 13, lineHeight: 1.45, color: variant === "dark" ? "var(--upload-hint, var(--ink-3))" : "var(--inv-ink-3)" }}>
+        Anthropic reads your resume and Deepgram runs the voice call. By uploading you confirm you&apos;re 18 or older and agree to the{" "}
+        <a href="/terms" style={{ color: "inherit" }}>Terms</a> and <a href="/privacy" style={{ color: "inherit" }}>Privacy policy</a>.
+      </p>
       {error && (
         <p className="error" role="alert" style={{ marginTop: 12, maxWidth: 480 }}>
           {error}

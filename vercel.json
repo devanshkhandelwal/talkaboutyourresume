@@ -5,6 +5,11 @@
       "schedule": "*/15 * * * *",
       "path": "/api/cron/voice-watch",
       "requestMethod": "GET"
+    },
+    "daily-cleanup": {
+      "schedule": "0 9 * * *",
+      "path": "/api/cron/cleanup",
+      "requestMethod": "GET"
     }
   }
 }
