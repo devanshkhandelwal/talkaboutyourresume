@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { askJson, MODELS } from "@/lib/claude";
-import { busyResponse, clientIp, takeDailyFeedback, trackEvent } from "@/lib/limits";
+import { busyResponse, takeDailyFeedback, trackEvent } from "@/lib/limits";
+import { quoteeFor, signInRefusal } from "@/lib/quota";
 import type { ClaudeUsage, FeedbackReport, PlanComparison, PlannedAnswer, ResumeProfile, TranscriptLine } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -102,10 +103,13 @@ function cleanPlans(input: unknown): PlannedAnswer[] {
 const strings = (v: unknown, n: number) => (Array.isArray(v) ? v.map((x) => String(x).slice(0, 300)).filter(Boolean).slice(0, n) : []);
 
 export async function POST(req: NextRequest) {
+  const { who, userId } = await quoteeFor(req);
+  const refusal = await signInRefusal(userId, "get feedback");
+  if (refusal) return refusal;
   // Fails closed, like the interview limit: a Redis error or timeout is "busy", not "no limit".
   let allowed: boolean;
   try {
-    allowed = await takeDailyFeedback(clientIp(req));
+    allowed = await takeDailyFeedback(who);
   } catch (err) {
     return busyResponse("feedback", err);
   }

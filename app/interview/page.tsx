@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { SignInButton } from "@clerk/nextjs";
 import { Avatar } from "@/components/Avatar";
+import { authEnabled } from "@/lib/authConfig";
 import { LiveCost } from "@/components/LiveCost";
 import { MicLevel } from "@/components/MicLevel";
 import { costLedger } from "@/lib/cost";
@@ -41,6 +43,8 @@ export default function InterviewPage() {
   const [error, setError] = useState<string | null>(null);
   /** The saved resume was refused (edited, or read before profiles were signed): offer a fresh upload. */
   const [reupload, setReupload] = useState(false);
+  /** The server wants an account (REQUIRE_SIGNIN): offer sign-in next to the error. */
+  const [needSignIn, setNeedSignIn] = useState(false);
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [muted, setMuted] = useState(false);
   const [captions, setCaptions] = useState(false);
@@ -239,6 +243,7 @@ export default function InterviewPage() {
     micCheckRef.current = null;
     setMicCheck("off");
     setError(null);
+    setNeedSignIn(false);
     setPhase("starting");
     try {
       const res = await fetch("/api/session", {
@@ -254,7 +259,10 @@ export default function InterviewPage() {
         store.clearProfile();
         setReupload(true);
       }
-      if (!res.ok) throw new Error(data.error || "Couldn't start the interview.");
+      if (!res.ok) {
+        if ((res.status === 401 || res.status === 403) && data.signIn) setNeedSignIn(true);
+        throw new Error(data.error || "Couldn't start the interview.");
+      }
       // Practice questions the server left out (lib/screen.ts); the rest go ahead.
       if (typeof data.questionsDropped === "string") setError(data.questionsDropped);
       const practice: string[] = Array.isArray(data.questions) ? data.questions.filter((q: unknown): q is string => typeof q === "string") : [];
@@ -588,6 +596,13 @@ export default function InterviewPage() {
           <Link href="/" className="btn btn-light btn-sm">
             Upload your resume again
           </Link>
+        )}
+        {needSignIn && authEnabled && phase === "lobby" && (
+          <SignInButton mode="modal">
+            <button type="button" style={btn(false)}>
+              Sign in
+            </button>
+          </SignInButton>
         )}
 
         {phase === "live" && (

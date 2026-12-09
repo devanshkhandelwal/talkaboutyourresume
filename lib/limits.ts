@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 
 // Upstash Redis over its REST API (no SDK needed). Optional in development:
@@ -116,38 +117,78 @@ export async function incrWithTtl(key: string, ttlSeconds: number): Promise<numb
 }
 
 /**
- * Counts one use of `kind` by this IP today; true while it's within `limit`.
+ * The network an IP belongs to for limits: an IPv4 address as is, an IPv6 address
+ * by its /64 (one home or phone gets a whole /64 and can rotate through it).
+ */
+export function ipBucket(ip: string): string {
+  let a = ip.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "");
+  if (!a.includes(":")) return a;
+  // IPv4-mapped (::ffff:1.2.3.4) is really IPv4.
+  const v4 = a.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4) return v4[1];
+  const halves = a.split("::");
+  if (halves.length > 2) return a;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const groups = halves.length === 2 ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill("0"), ...tail] : head;
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return a;
+  a = groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":");
+  return `${a}::/64`;
+}
+
+const IP_HASH_SECRET = process.env.IP_HASH_SECRET || "talkaboutyourresume-dev-ip-hash";
+if (!process.env.IP_HASH_SECRET && redisRequired) console.warn("[limits] IP_HASH_SECRET isn't set: IPs in Redis are hashed with a fixed development key.");
+
+/** IPs never sit in Redis as they are: only a keyed hash of their network. */
+export function hashIp(ip: string): string {
+  return createHmac("sha256", IP_HASH_SECRET).update(ipBucket(ip)).digest("base64url").slice(0, 22);
+}
+
+/** Whose quota a request uses: a signed-in account, or, for anyone anonymous, their network. */
+export type Quotee = { key: string; account: boolean };
+
+export function ipQuotee(req: NextRequest): Quotee {
+  return { key: `ip:${hashIp(clientIp(req))}`, account: false };
+}
+export function accountQuotee(userId: string): Quotee {
+  return { key: `u:${userId}`, account: true };
+}
+
+/**
+ * Daily caps on the routes that cost money, so nobody can run up the bill by
+ * calling them in a loop. Per account they're sized for one person: a few
+ * interviews a day, each reading a resume and writing one report, with room for
+ * retries. Anonymous use is counted per network, and a campus or office NAT puts
+ * many people behind one address, so that cap is a much higher backstop.
+ * Read once at load, so a bad value is reported once and never becomes NaN.
+ */
+const DAILY = {
+  interviews: { account: envInt("DAILY_INTERVIEWS_PER_USER", 3), ip: envInt("DAILY_INTERVIEWS_PER_IP", 30) },
+  "resume-reads": { account: envInt("DAILY_RESUME_READS_PER_USER", 15), ip: envInt("DAILY_RESUME_READS_PER_IP", 100) },
+  feedback: { account: envInt("DAILY_FEEDBACK_PER_USER", 15), ip: envInt("DAILY_FEEDBACK_PER_IP", 60) },
+};
+
+/**
+ * Counts one use of `kind` today; true while it's within the limit.
  * Throws if Redis is down, slow, or (in production) not configured.
  */
-async function takeDaily(kind: string, ip: string, limit: number): Promise<boolean> {
+async function takeDaily(kind: keyof typeof DAILY, who: Quotee): Promise<boolean> {
   if (!redisEnabled) {
     if (redisRequired) throw new LimitsUnavailable("Upstash Redis isn't configured");
     return true;
   }
-  const key = `${kind}:${easternDay()}:${ip}`;
-  return (await incrWithTtl(key, 60 * 60 * 26)) <= limit;
+  const key = `${kind}:${easternDay()}:${who.key}`;
+  return (await incrWithTtl(key, 60 * 60 * 26)) <= (who.account ? DAILY[kind].account : DAILY[kind].ip);
 }
 
-// Read once at load, so a bad value is reported once and never becomes NaN.
-const DAILY_INTERVIEWS_PER_IP = envInt("DAILY_INTERVIEWS_PER_IP", 3);
-const DAILY_RESUME_READS_PER_IP = envInt("DAILY_RESUME_READS_PER_IP", 15);
-const DAILY_FEEDBACK_PER_IP = envInt("DAILY_FEEDBACK_PER_IP", 15);
-
-/** Returns true if this IP is still under its daily interview limit. */
-export function takeDailyInterview(ip: string): Promise<boolean> {
-  return takeDaily("interviews", ip, DAILY_INTERVIEWS_PER_IP);
+export function takeDailyInterview(who: Quotee): Promise<boolean> {
+  return takeDaily("interviews", who);
 }
-
-/**
- * Daily caps on the routes that each cost a Claude call, so nobody can run up the
- * bill by calling them in a loop. Generous for real use: a few interviews a day,
- * each reading a resume and writing one report, with room for retries.
- */
-export function takeDailyResumeRead(ip: string): Promise<boolean> {
-  return takeDaily("resume-reads", ip, DAILY_RESUME_READS_PER_IP);
+export function takeDailyResumeRead(who: Quotee): Promise<boolean> {
+  return takeDaily("resume-reads", who);
 }
-export function takeDailyFeedback(ip: string): Promise<boolean> {
-  return takeDaily("feedback", ip, DAILY_FEEDBACK_PER_IP);
+export function takeDailyFeedback(who: Quotee): Promise<boolean> {
+  return takeDaily("feedback", who);
 }
 
 export async function saveEmail(email: string, meta: Record<string, string>) {

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { busyResponse, clientIp, takeDailyResumeRead, trackEvent, trackUpload, type UploadOutcome } from "@/lib/limits";
+import { quoteeFor } from "@/lib/quota";
+import { busyResponse, takeDailyResumeRead, trackEvent, trackUpload, type UploadOutcome } from "@/lib/limits";
 import { signProfile, signingReady } from "@/lib/profile";
 import { readResume } from "@/lib/resumeReader";
 import type { ClaudeUsage, ResumeProfile } from "@/lib/types";
@@ -36,7 +37,7 @@ export async function POST(req: NextRequest) {
   // Fails closed, like the interview limit: a Redis error or timeout is "busy", not "no limit".
   let allowed: boolean;
   try {
-    allowed = await takeDailyResumeRead(clientIp(req));
+    allowed = await takeDailyResumeRead((await quoteeFor(req)).who);
   } catch (err) {
     return busyResponse("resume", err);
   }

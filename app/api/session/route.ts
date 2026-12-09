@@ -4,7 +4,8 @@ import { buildInterviewerPrompt, isInterviewMode, newNonce } from "@/lib/prompts
 import { buildAgentSettings } from "@/lib/agentSettings";
 import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { screenQuestion } from "@/lib/screen";
-import { busyResponse, clientIp, envInt, takeDailyInterview, trackEvent } from "@/lib/limits";
+import { busyResponse, envInt, takeDailyInterview, trackEvent } from "@/lib/limits";
+import { quoteeFor, signInRefusal } from "@/lib/quota";
 import { createVoiceSession, relayAvailable } from "@/lib/voice/sessions";
 import { directTokenTtl, grantDeepgramToken } from "@/lib/voice/token";
 import type { ResumeProfile } from "@/lib/types";
@@ -55,6 +56,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Interviews are unavailable right now. Please try again later." }, { status: 503 });
   }
 
+  const { who, userId } = await quoteeFor(req);
+  const refusal = await signInRefusal(userId, "start an interview");
+  if (refusal) return refusal;
+
   let body: { profile?: unknown; profileSignature?: unknown; interviewerId?: string; questions?: unknown; retryTopic?: string; mode?: unknown; noResume?: unknown; relay?: unknown };
   try {
     body = await req.json();
@@ -80,7 +85,7 @@ export async function POST(req: NextRequest) {
   // Fails closed: a Redis error or timeout is "busy", not "no limit".
   let allowed: boolean;
   try {
-    allowed = await takeDailyInterview(clientIp(req));
+    allowed = await takeDailyInterview(who);
   } catch (err) {
     return busyResponse("session", err);
   }
