@@ -184,8 +184,13 @@ export async function POST(req: NextRequest) {
   try {
     if (!(await underBudget())) return capacityResponse();
     if (limitsOn()) {
-      if (!triesKey || !(await getInterview(body.interviewId as string))) {
+      const record = triesKey ? await getInterview(body.interviewId as string) : null;
+      if (!triesKey || !record) {
         return NextResponse.json({ error: "We couldn't find this interview, so we can't review it. Start a new one?" }, { status: 400 });
+      }
+      // Only whoever started it (the same account, or the same network if signed out).
+      if (record.who !== who.key) {
+        return NextResponse.json({ error: "This interview was started from another account or network, so we can't review it here." }, { status: 403 });
       }
       // Its slot was given back (the mic or connection failed at the start): it didn't happen.
       if (await isReleased(body.interviewId as string)) {
