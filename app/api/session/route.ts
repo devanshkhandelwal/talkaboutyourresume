@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { getInterviewer, INTERVIEWERS } from "@/lib/interviewers";
-import { buildInterviewerPrompt, isInterviewMode } from "@/lib/prompts";
+import { buildInterviewerPrompt, isInterviewMode, newNonce } from "@/lib/prompts";
 import { buildAgentSettings } from "@/lib/agentSettings";
+import { cleanProfile, verifyProfile } from "@/lib/profile";
+import { screenQuestion } from "@/lib/screen";
 import { clientIp, takeDailyInterview, trackEvent } from "@/lib/limits";
 import { createVoiceSession, relayAvailable } from "@/lib/voice/sessions";
 import { directTokenTtl, grantDeepgramToken } from "@/lib/voice/token";
@@ -53,7 +55,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Interviews are unavailable right now. Please try again later." }, { status: 503 });
   }
 
-  let body: { profile?: ResumeProfile; interviewerId?: string; questions?: unknown; retryTopic?: string; mode?: unknown; noResume?: unknown; relay?: unknown };
+  let body: { profile?: unknown; profileSignature?: unknown; interviewerId?: string; questions?: unknown; retryTopic?: string; mode?: unknown; noResume?: unknown; relay?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -61,10 +63,15 @@ export async function POST(req: NextRequest) {
   }
   // No profile is fine: the resume may still be being read (the browser adds it to the
   // interview when it's done), or it couldn't be read and this is a general interview.
-  // A profile that is sent must be a real one.
-  const profile = body.profile ?? null;
-  if (profile && !profile.topics?.length) {
-    return NextResponse.json({ error: "Upload your resume first." }, { status: 400 });
+  // A profile that is sent must be a real one, checked and capped, as /api/resume signed it.
+  let profile: ResumeProfile | null = null;
+  if (body.profile != null) {
+    profile = cleanProfile(body.profile);
+    if (!profile) return NextResponse.json({ error: "Upload your resume first.", code: "resume_stale" }, { status: 400 });
+    if (!verifyProfile(profile, body.profileSignature)) {
+      // Also a resume read before signing was turned on: the lobby offers a fresh upload.
+      return NextResponse.json({ error: "Your resume needs to be uploaded again before the interview.", code: "resume_stale" }, { status: 400 });
+    }
   }
   if (!INTERVIEWERS.some((i) => i.id === body.interviewerId)) {
     return NextResponse.json({ error: "Unknown interviewer." }, { status: 400 });
@@ -79,16 +86,28 @@ export async function POST(req: NextRequest) {
   }
 
   const minutes = Number(process.env.MAX_INTERVIEW_MINUTES || 15);
-  const retryTopic = body.retryTopic?.slice(0, 300);
+  // The answer to retry comes back from the browser: untrusted text, so no tags, and the
+  // prompt treats it as data (lib/prompts.ts).
+  const retryTopic = typeof body.retryTopic === "string" ? body.retryTopic.replace(/</g, " less than ").replace(/>/g, " greater than ").replace(/\s+/g, " ").trim().slice(0, 300) || undefined : undefined;
   const sessionMinutes = retryTopic ? Math.min(4, minutes) : minutes;
 
   const interviewer = getInterviewer(body.interviewerId);
-  // Questions the candidate wants to practice: at most 5 strings of up to 200 characters.
-  const questions = Array.isArray(body.questions)
-    ? body.questions.filter((q): q is string => typeof q === "string").map((q) => q.replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean).slice(0, 5)
+  // Questions the candidate wants to practice: at most 5, each screened (lib/screen.ts).
+  // The interviewer asks them out loud, so ones that fail are left out, and the page
+  // is told why.
+  const typed = Array.isArray(body.questions)
+    ? body.questions.filter((q): q is string => typeof q === "string").map((q) => q.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 5)
     : [];
+  const rejected = typed.flatMap((q) => {
+    const why = screenQuestion(q);
+    return why ? [why] : [];
+  });
+  const questions = typed.filter((q) => !screenQuestion(q));
   // Without a resume, and none coming, the only interview left is the general one.
   const mode = !profile && body.noResume === true ? "general" : isInterviewMode(body.mode) ? body.mode : "mixed";
+  // Marks the app's notes and the conversation in the prompt (lib/prompts.ts). Through
+  // the relay it stays on the server, so a candidate can't say it.
+  const nonce = newNonce();
   const prompt = buildInterviewerPrompt({
     interviewer,
     profile,
@@ -97,6 +116,7 @@ export async function POST(req: NextRequest) {
     minutes: sessionMinutes,
     retryTopic,
     mode,
+    nonce,
   });
   const greetings = retryTopic
     ? ["Welcome back. Let's take another pass at one of your answers."]
@@ -108,11 +128,12 @@ export async function POST(req: NextRequest) {
     greeting: greetings[Math.floor(Math.random() * greetings.length)],
   });
 
-  let voice: { kind: "relay"; sessionId: string } | { kind: "direct"; token: string; settings: typeof settings };
+  let voice: { kind: "relay"; sessionId: string } | { kind: "direct"; token: string; settings: typeof settings; nonce: string };
   if (relayMode(body.relay === true)) {
     const sessionId = crypto.randomUUID();
     try {
-      await createVoiceSession(sessionId, { settings, startedAt: Date.now(), maxMs: sessionMinutes * 60_000 });
+      // The relay words its notes to the interviewer from these, not from the browser.
+      await createVoiceSession(sessionId, { settings, startedAt: Date.now(), maxMs: sessionMinutes * 60_000, profile, questions: mode === "resume" ? [] : questions, mode, nonce });
     } catch (err) {
       console.error("[session] couldn't create the voice session", err);
       return NextResponse.json({ error: "Couldn't start the voice session. Please try again." }, { status: 502 });
@@ -127,7 +148,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Couldn't start the voice session. Please try again." }, { status: 502 });
     }
 
-    voice = { kind: "direct", token: access_token, settings };
+    // Direct mode has the whole prompt anyway (it sends the Settings itself).
+    voice = { kind: "direct", token: access_token, settings, nonce };
   }
 
   after(async () => {
@@ -142,5 +164,10 @@ export async function POST(req: NextRequest) {
     voice,
     maxMinutes: sessionMinutes,
     interviewer: { id: interviewer.id, name: interviewer.name },
+    // The practice questions the interviewer has, in order (the controller indexes them).
+    questions: mode === "resume" ? [] : questions,
+    ...(rejected.length
+      ? { questionsDropped: `We left out ${rejected.length === 1 ? "one of your practice questions" : `${rejected.length} of your practice questions`}. ${rejected[0]}` }
+      : {}),
   });
 }

@@ -9,8 +9,8 @@ import { MicLevel } from "@/components/MicLevel";
 import { costLedger } from "@/lib/cost";
 import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
-import { DEFAULT_POLICY, InterviewController } from "@/lib/interviewControl";
-import { CLOSING_LINE, CLOSING_PROMPT, GOODBYE, GOODBYE_LINE, RESUME_FAILED_PROMPT, SILENCE, SILENCE_LINES, resumeArrivedPrompt, type InterviewMode } from "@/lib/prompts";
+import { DEFAULT_POLICY, InterviewController, topicsOf } from "@/lib/interviewControl";
+import { CLOSING_LINE, GOODBYE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
 import { store } from "@/lib/store";
 import { InterviewAgent, type AgentStatus } from "@/lib/voice/agent";
@@ -21,8 +21,6 @@ type ResumeInPrompt = "yes" | "waiting" | "none";
 
 
 type Phase = "lobby" | "starting" | "live" | "ending";
-
-const topicsOf = (p: ResumeProfile) => p.topics.map((t) => ({ id: t.id ?? t.title, title: t.title, claim: t.claim }));
 
 /** The app's own lines for a quiet candidate, to tell them apart from the interviewer's replies. */
 const silenceLines = new Set<string>(Object.values(SILENCE_LINES));
@@ -40,6 +38,8 @@ export default function InterviewPage() {
   const [phase, setPhase] = useState<Phase>("lobby");
   const [status, setStatus] = useState<AgentStatus>("connecting");
   const [error, setError] = useState<string | null>(null);
+  /** The saved resume was refused (edited, or read before profiles were signed): offer a fresh upload. */
+  const [reupload, setReupload] = useState(false);
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [muted, setMuted] = useState(false);
   const [captions, setCaptions] = useState(false);
@@ -89,20 +89,21 @@ export default function InterviewPage() {
   }, [pending.status]);
 
   // The interview started before the resume was read: give the interviewer the resume
-  // when it's ready, or tell it there isn't one. UpdatePrompt works with the direct
-  // connection and the relay alike (the relay carries it over its hand-offs).
+  // when it's ready, or tell it there isn't one. Works with the direct connection and
+  // the relay alike (the relay checks the resume's signature, writes the note itself and
+  // carries it over its hand-offs).
   useEffect(() => {
     const agent = agentRef.current;
     if (phase !== "live" || !agent || resumeInPrompt.current !== "waiting" || wrapping.current) return;
     const ready = store.getProfile();
     if (ready) {
       resumeInPrompt.current = "yes";
-      agent.addToPrompt(resumeArrivedPrompt(ready, modeRef.current));
+      agent.addPrompt({ id: "resumeArrived", profile: ready, signature: store.getProfileSignature(), mode: modeRef.current });
       if (modeRef.current !== "general") controllerRef.current?.setTopics(topicsOf(ready));
     } else if (pending.status === "error") {
       resumeInPrompt.current = "none";
       modeRef.current = "general";
-      agent.addToPrompt(RESUME_FAILED_PROMPT);
+      agent.addPrompt({ id: "resumeFailed" });
     }
   }, [phase, profile, pending.status]);
 
@@ -239,12 +240,19 @@ export default function InterviewPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         // ?relay=1 tries the server-side voice relay for this interview (rollout testing).
-        body: JSON.stringify({ profile: ready, noResume: failed, interviewerId, questions, retryTopic, mode, relay: new URLSearchParams(window.location.search).get("relay") === "1" }),
+        body: JSON.stringify({ profile: ready, profileSignature: ready ? store.getProfileSignature() : null, noResume: failed, interviewerId, questions, retryTopic, mode, relay: new URLSearchParams(window.location.search).get("relay") === "1" }),
       });
       const data = await res.json();
       // Left the page while the session was being set up: don't open the mic or a voice session.
       if (unmounted.current) return;
+      if (!res.ok && data.code === "resume_stale") {
+        store.clearProfile();
+        setReupload(true);
+      }
       if (!res.ok) throw new Error(data.error || "Couldn't start the interview.");
+      // Practice questions the server left out (lib/screen.ts); the rest go ahead.
+      if (typeof data.questionsDropped === "string") setError(data.questionsDropped);
+      const practice: string[] = Array.isArray(data.questions) ? data.questions.filter((q: unknown): q is string => typeof q === "string") : [];
 
       // The app decides when to move on and the model words it (lib/interviewControl.ts).
       // Not for a retry, which digs into one answer on purpose.
@@ -253,7 +261,8 @@ export default function InterviewPage() {
         ? null
         : new InterviewController({
             policy: persona.followUps ?? DEFAULT_POLICY,
-            practice: mode === "resume" ? [] : questions.map((q) => q.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 5),
+            // The ones the interviewer's prompt has, as the server screened them.
+            practice,
             topics: mode === "general" || !ready ? [] : topicsOf(ready),
             // The last five minutes: time to come back to an answer that stayed vague.
             nearEnd: () => maxMsRef.current > 0 && Date.now() - startedAt.current > maxMsRef.current - 5 * 60_000,
@@ -264,8 +273,8 @@ export default function InterviewPage() {
         onStatus: setStatus,
         onTurnStart: () => {
           if (wrapping.current || !controller) return;
-          const directive = controller.beforeAnswer();
-          if (directive) agentRef.current?.steer(directive);
+          const steer = controller.beforeAnswer();
+          if (steer) agentRef.current?.steer(steer);
         },
         onLine: (line) => {
           linesRef.current = [...linesRef.current, line];
@@ -287,7 +296,7 @@ export default function InterviewPage() {
             repliesAfterClose.current = 0;
           } else if (repliesAfterClose.current !== null && ++repliesAfterClose.current >= 2) {
             // Still no goodbye two replies after asking for their questions: say it for them.
-            agentRef.current?.say(GOODBYE_LINE);
+            agentRef.current?.say("goodbye");
           }
         },
         onError: (msg) => setError(msg),
@@ -303,8 +312,7 @@ export default function InterviewPage() {
       });
       agent.watchSilence({
         ...SILENCE,
-        line: (step, muted) =>
-          step === "warn" ? SILENCE_LINES.warn : muted ? SILENCE_LINES.nudgeMuted : wrapping.current ? SILENCE_LINES.nudgeClosing : SILENCE_LINES.nudge,
+        line: (step, muted) => (step === "warn" ? "warn" : muted ? "nudgeMuted" : wrapping.current ? "nudgeClosing" : "nudge"),
       });
       agentRef.current = agent;
       // False if the page's cleanup stopped the agent while it was starting.
@@ -322,7 +330,7 @@ export default function InterviewPage() {
         setTimeout(() => {
           wrapping.current = true;
           // The app, not the model, decides when to close (see CLOSING_LINE in lib/prompts.ts).
-          agent.closeAtNextPause(CLOSING_PROMPT, CLOSING_LINE);
+          agent.closeAtNextPause({ id: "closing" }, "closing");
         }, Math.max(30_000, maxMs - 2 * 60_000)),
         setTimeout(() => finishRef.current(), maxMs),
       );
@@ -367,7 +375,7 @@ export default function InterviewPage() {
   }, [camera]);
 
   function takeMoment() {
-    agentRef.current?.say("Of course, take your time.");
+    agentRef.current?.say("moment");
   }
 
   if (!loaded) return null;
@@ -537,6 +545,11 @@ export default function InterviewPage() {
             {error}
           </p>
         )}
+        {reupload && phase === "lobby" && (
+          <Link href="/" className="btn btn-light btn-sm">
+            Upload your resume again
+          </Link>
+        )}
 
         {phase === "live" && (
           <div role="toolbar" aria-label="Interview controls" style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 10 }}>
@@ -618,7 +631,7 @@ function PrivacyCard({ onClose }: { onClose: () => void }) {
       <ul style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 8, fontSize: 14, lineHeight: 1.45, color: "#33363d" }}>
         <li>Your voice is streamed to Deepgram only to run this conversation.</li>
         <li>The recording stays in this browser tab so you can replay or download it. It isn&apos;t uploaded to us.</li>
-        <li>Your resume and transcript go to Anthropic to ask questions and write feedback. We don&apos;t store them.</li>
+        <li>Your resume and transcript go to Anthropic to ask questions and write feedback. During the call our server keeps the conversation so the interviewer can follow it, and deletes it when the call ends.</li>
         <li>Nothing is shared with employers.</li>
       </ul>
       <a href="/privacy" target="_blank" rel="noopener" style={{ display: "inline-block", marginTop: 12, fontSize: 13, color: "#1f3fd1" }}>

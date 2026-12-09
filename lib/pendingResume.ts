@@ -30,15 +30,17 @@ export const pendingResume = {
     };
   },
   /** Starts reading a resume. A newer upload wins if two overlap. */
-  start(file: File, upload: (f: File) => Promise<{ profile: ResumeProfile; usage?: ClaudeUsage; resumeText?: string }>) {
+  start(file: File, upload: (f: File) => Promise<{ profile: ResumeProfile; signature?: string; usage?: ClaudeUsage; resumeText?: string }>) {
     const mine = ++generation;
     const startedAt = Date.now();
     store.clearProfile();
     store.setReport(null);
     set({ status: "reading", fileName: file.name });
     upload(file).then(
-      ({ profile, usage, resumeText }) => {
+      ({ profile, signature, usage, resumeText }) => {
         if (mine !== generation) return;
+        // The signature first: the interview page treats a stored profile as ready.
+        store.setProfileSignature(signature ?? null);
         store.setProfile(profile);
         store.setResumeText(resumeText ?? null);
         costLedger.resetForResume(usage, startedAt);

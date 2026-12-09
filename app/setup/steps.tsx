@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Avatar } from "@/components/Avatar";
 import { INTERVIEWERS, getInterviewer } from "@/lib/interviewers";
 import { INTERVIEW_MODES, type InterviewMode } from "@/lib/prompts";
+import { MAX_QUESTION_CHARS, screenQuestion } from "@/lib/screen";
 import { BETA, FREE_MINUTES } from "@/lib/config";
 
 export const MAX_QUESTIONS = 5;
@@ -154,10 +155,13 @@ export function QuestionsStep({
   const [open, setOpen] = useState<Set<string>>(new Set());
 
   function add(text: string) {
-    const q = text.replace(/\s+/g, " ").trim().slice(0, 200);
+    const q = text.replace(/\s+/g, " ").trim().slice(0, MAX_QUESTION_CHARS);
     if (!q) return;
     if (questions.length >= MAX_QUESTIONS) return setError(`You can add up to ${MAX_QUESTIONS} questions. Remove one to add another.`);
     if (questions.some((x) => x.toLowerCase() === q.toLowerCase())) return setError("That question is already on your list.");
+    // The same check /api/session runs, so a question it would drop isn't added.
+    const problem = screenQuestion(q);
+    if (problem) return setError(problem);
     onQuestions([...questions, q]);
     setDraft("");
     setError(null);
@@ -199,7 +203,7 @@ export function QuestionsStep({
           id={`${formId}-q`}
           className="input"
           value={draft}
-          maxLength={200}
+          maxLength={MAX_QUESTION_CHARS}
           autoComplete="off"
           onChange={(e) => {
             setDraft(e.target.value);

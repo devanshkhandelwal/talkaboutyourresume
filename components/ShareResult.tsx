@@ -1,15 +1,18 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { shareableQuote } from "@/lib/screen";
 import { drawShareCard } from "@/lib/shareCard";
 import type { Verdict } from "@/lib/types";
 
 /**
  * "Share your result": previews a square image of the score, made in the browser,
  * then shares it (phones) or downloads it. The best line is included only if they
- * leave the box ticked, and they see exactly what goes out before sharing.
+ * leave the box ticked, and they see exactly what goes out before sharing. The card
+ * carries the app's name, so a line that's too long, profane or has a link is left off.
  */
-export function ShareResult({ verdicts, interviewer, dateMs, bestQuote }: { verdicts: Verdict[]; interviewer: string; dateMs: number; bestQuote: string | null }) {
+export function ShareResult({ verdicts, interviewer, dateMs, bestQuote: quote }: { verdicts: Verdict[]; interviewer: string; dateMs: number; bestQuote: string | null }) {
+  const bestQuote = shareableQuote(quote);
   const [open, setOpen] = useState(false);
   const [withQuote, setWithQuote] = useState(Boolean(bestQuote));
   const [image, setImage] = useState<{ blob: Blob; url: string } | null>(null);
