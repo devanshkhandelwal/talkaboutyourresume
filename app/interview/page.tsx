@@ -631,7 +631,7 @@ function PrivacyCard({ onClose }: { onClose: () => void }) {
       <ul style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 8, fontSize: 14, lineHeight: 1.45, color: "#33363d" }}>
         <li>Your voice is streamed to Deepgram only to run this conversation.</li>
         <li>The recording stays in this browser tab so you can replay or download it. It isn&apos;t uploaded to us.</li>
-        <li>Your resume and transcript go to Anthropic to ask questions and write feedback. We don&apos;t store them.</li>
+        <li>Your resume and transcript go to Anthropic to ask questions and write feedback. During the call our server keeps the conversation so the interviewer can follow it, and deletes it when the call ends.</li>
         <li>Nothing is shared with employers.</li>
       </ul>
       <a href="/privacy" target="_blank" rel="noopener" style={{ display: "inline-block", marginTop: 12, fontSize: 13, color: "#1f3fd1" }}>

@@ -148,7 +148,10 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     if (client.readyState === client.OPEN) client.send(JSON.stringify({ type: "RelayError", code, description }));
     shutdown(code, description.slice(0, 120));
   };
-  const release = () => void releasePart(o.sessionId, conn).catch((err) => log("couldn't release the lease", { error: String(err) }));
+  // After this part's last history writes, so the last part's release (which deletes the
+  // conversation) isn't followed by a write that brings it back.
+  const release = () =>
+    void writes.then(() => releasePart(o.sessionId, conn)).catch((err) => log("couldn't release the lease", { error: String(err) }));
 
   // Buffer what the browser sends until Deepgram is ready.
   const pending: { data: RawData; isBinary: boolean }[] = [];
@@ -340,7 +343,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   const finishEnd = async () => {
     if (closed || !ending) return;
     log("interviewer ended the interview", { session: o.sessionId.slice(0, 8), part: o.part });
-    await endVoiceSession(o.sessionId).catch((err) => log("couldn't end the session", { error: String(err) }));
+    await writes.then(() => endVoiceSession(o.sessionId)).catch((err) => log("couldn't end the session", { error: String(err) }));
     ending = null;
     shutdown(RELAY_CLOSE.ended, "The interviewer ended the interview.");
   };
@@ -391,7 +394,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     resolveStart?.();
     cleanup();
     // The browser hung up after end_interview (as it should): the interview is over.
-    if (ending) void endVoiceSession(o.sessionId).catch((err) => log("couldn't end the session", { error: String(err) }));
+    if (ending) void writes.then(() => endVoiceSession(o.sessionId)).catch((err) => log("couldn't end the session", { error: String(err) }));
     if (claimed) release();
     const seconds = Math.round((Date.now() - openedAt) / 1000);
     const sorted = [...stats.latencies].sort((a, b) => a - b);
