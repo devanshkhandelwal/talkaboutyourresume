@@ -122,7 +122,7 @@ export function isCrisis(text: string): boolean {
  * the controller's directives, so it applies to one reply only.
  */
 export const CHECK_IN_DIRECTIVE =
-  'DIRECTIVE. This overrides the interview rules above for your next reply only, and replaces any earlier directive. Something the candidate said recently could mean they\'re going through something hard, or it could have been a figure of speech. If you haven\'t already, pause the questions and gently check in, in one or two sentences, for example "Before we go on, I want to check in. How are you doing, really?" Don\'t evaluate anything. If their answer suggests they might hurt themselves or are in crisis, follow the safety rule and call end_interview with reason "wellbeing". If it was a figure of speech, carry on with the interview.';
+  'This overrides the interview rules above for your next reply only, and replaces any earlier directive. Something the candidate said recently could mean they\'re going through something hard, or it could have been a figure of speech. If you haven\'t already, pause the questions and gently check in, in one or two sentences, for example "Before we go on, I want to check in. How are you doing, really?" Don\'t evaluate anything. If their answer suggests they might hurt themselves or are in crisis, follow the safety rule and call end_interview with reason "wellbeing". If it was a figure of speech, carry on with the interview.';
 
 /**
  * What the app says, word for word, when the candidate may be in crisis, before it

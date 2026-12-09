@@ -10,7 +10,7 @@ import { costLedger } from "@/lib/cost";
 import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
 import { DEFAULT_POLICY, InterviewController, RETRY_POLICY, topicsOf } from "@/lib/interviewControl";
-import { CHECK_IN_DIRECTIVE, crisisLevel, isCrisisReply } from "@/lib/crisis";
+import { crisisLevel, isCrisisReply } from "@/lib/crisis";
 import { CLOSING_LINE, GOODBYE, RETRY_CLOSING_LINE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
 import { store } from "@/lib/store";
@@ -281,9 +281,9 @@ export default function InterviewPage() {
         onTurnStart: () => {
           if (wellbeing.current) return;
           // Too late for the reply already underway when it was said, so the next one checks in.
-          if (checkIn.current) {
+          if (checkIn.current && controller) {
             checkIn.current = false;
-            agentRef.current?.steer({ directive: CHECK_IN_DIRECTIVE, spec: { action: "checkIn", n: 0 } });
+            agentRef.current?.steer(controller.checkIn());
             return;
           }
           if (wrapping.current || !controller) return;

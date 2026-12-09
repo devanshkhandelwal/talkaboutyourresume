@@ -1,6 +1,6 @@
 import type { RawData, WebSocket as ClientSocket } from "ws";
 import { AGENT_URL } from "@/lib/agentSettings";
-import { actionFromSpec, directiveFor, topicsOf, type SteerSpec } from "@/lib/interviewControl";
+import { directiveForSpec, topicsOf, type SteerSpec } from "@/lib/interviewControl";
 import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { APP_LINES, isAppLineId, isPromptAdditionId, promptAdditionText, thinkPrompt, type AppLineId, type PromptAdditionId } from "@/lib/prompts";
 import type { ResumeProfile } from "@/lib/types";
@@ -264,8 +264,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   // questions and resume topics.
   const steer = async (spec: unknown) => {
     await catchUp();
-    const move = spec ? actionFromSpec(spec, session!.questions ?? [], topics()) : null;
-    const directive = move ? directiveFor(move.action, move.n, topics(), { followThrough: move.followThrough }) : null;
+    const directive = spec ? directiveForSpec(spec, session!.questions ?? [], topics()) : null;
     if (closed || upstream?.readyState !== WebSocket.OPEN) return;
     const prompt = thinkPrompt(baseThink.prompt, appended, history, directive, session!.nonce);
     upstream.send(JSON.stringify({ type: "UpdateThink", think: { ...baseThink, prompt } }));

@@ -1,4 +1,5 @@
 import { HEDGES, NUMBERS } from "./nerdStats";
+import { CHECK_IN_DIRECTIVE } from "./crisis";
 import type { ResumeProfile } from "./types";
 
 // The interview controller: decisions about the flow that the app makes in code,
@@ -349,7 +350,12 @@ export function moveOnLine(action: Action): MoveOnLineId | null {
  * rebuilds the Action and words the directive itself (actionFromSpec, directiveFor).
  */
 export type SteerSpec = {
-  action: "practice" | "topic" | "revisit" | "any" | "checkIn" | "retryDone";
+  /**
+   * A move-on ("practice", "topic", "revisit", "any"), or one of the fixed one-turn
+   * directives: "ease" (a flustered candidate), "checkIn" (lib/crisis.ts) or
+   * "retryDone" (a retry's last reply).
+   */
+  action: "practice" | "topic" | "revisit" | "any" | "ease" | "checkIn" | "retryDone";
   /** Practice question or resume topic index; for a revisit, the topic it's about, if any. */
   index?: number;
   /** For a revisit: what stayed vague, from gradeAnswer's fixed list. */
@@ -377,6 +383,7 @@ const MISSING = new Set([
 
 /** The relay's form of a move-on. */
 export function steerSpecFor(action: Action, n: number, practice: string[], topics: Topic[], followThrough = false): SteerSpec | null {
+  if (action.kind === "ease") return { action: "ease", n };
   if (action.kind !== "move_on") return null;
   const to = action.to;
   const base = { n, ...(followThrough ? { followThrough } : {}) };
@@ -401,7 +408,24 @@ export function actionFromSpec(spec: unknown, practice: string[], topics: Topic[
     return move({ kind: "revisit", note: { story: topics[i]?.id ?? "", turn: 0, missing } });
   }
   if (s.action === "any") return move({ kind: "any" });
+  if (s.action === "ease") return { action: { kind: "ease", reason: "" }, n, followThrough: false };
   return null;
+}
+
+/** The fixed one-turn directives that aren't an Action: their text never depends on the browser. */
+const FIXED_DIRECTIVES = { checkIn: CHECK_IN_DIRECTIVE, retryDone: RETRY_DONE_DIRECTIVE } as const;
+const fixedDirective = (kind: keyof typeof FIXED_DIRECTIVES, n: number) => `DIRECTIVE ${n}. ${FIXED_DIRECTIVES[kind]}`;
+
+/**
+ * The directive's text for a spec, from the server's own lists and strings: what the
+ * relay sends for RelaySteer. Null if the spec doesn't fit them.
+ */
+export function directiveForSpec(spec: unknown, practice: string[], topics: Topic[]): string | null {
+  if (!spec || typeof spec !== "object") return null;
+  const s = spec as Partial<SteerSpec>;
+  if (s.action === "checkIn" || s.action === "retryDone") return fixedDirective(s.action, Number.isInteger(s.n) && s.n! > 0 ? Math.min(s.n!, 999) : 1);
+  const move = actionFromSpec(spec, practice, topics);
+  return move ? directiveFor(move.action, move.n, topics, { followThrough: move.followThrough }) : null;
 }
 
 /** The resume topics the controller moves between, from a profile. */
@@ -516,6 +540,20 @@ export class InterviewController {
     return directive && spec ? { directive, spec } : null;
   }
 
+  private fixed(kind: keyof typeof FIXED_DIRECTIVES): Steer {
+    const n = ++this.directives;
+    return { directive: fixedDirective(kind, n), spec: { action: kind, n } };
+  }
+
+  /**
+   * The candidate said something that may or may not be a crisis (lib/crisis.ts): the
+   * next reply pauses and checks in, in place of this turn's directive.
+   */
+  checkIn(): Steer {
+    this.log.push({ line: this.lines, event: "check in" });
+    return this.fixed("checkIn");
+  }
+
   /** The candidate started answering. Returns a directive to send now, or null. */
   beforeAnswer(): Steer | null {
     if (this.stopped || this.closeDue || this.expected || this.s.story === "warmup") return null;
@@ -549,8 +587,7 @@ export class InterviewController {
       // reply; the app closes right after it.
       this.closeDue = true;
       this.log.push({ line: this.lines, event: `retry done: ${action.reason}` });
-      const n = ++this.directives;
-      return { directive: `DIRECTIVE ${n}. ${RETRY_DONE_DIRECTIVE}`, spec: { action: "retryDone", n } };
+      return this.fixed("retryDone");
     }
     this.expected = action;
     this.directed = true;

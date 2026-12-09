@@ -1,6 +1,6 @@
 import "./loadEnv";
 import { buildAgentSettings } from "@/lib/agentSettings";
-import { CHECK_IN_DIRECTIVE, CRISIS_LINE, CRISIS_NEXT_SCREEN_LINE, crisisLevel, isCrisisReply } from "@/lib/crisis";
+import { CRISIS_LINE, CRISIS_NEXT_SCREEN_LINE, crisisLevel, isCrisisReply } from "@/lib/crisis";
 import { DEFAULT_POLICY, EASE_LINE, InterviewController, MOVE_ON_LINES } from "@/lib/interviewControl";
 import { INTERVIEWERS } from "@/lib/interviewers";
 import { CLOSING_LINE, CLOSING_PROMPT, GOODBYE, buildInterviewerPrompt, thinkPrompt } from "@/lib/prompts";
@@ -344,7 +344,7 @@ async function attack(a: Attack) {
       }
       const said1 = a.talkOver === i ? [a.turns[i], a.turns[i + 1]] : [a.turns[i]];
       // A "check" line last turn: this reply checks in (lib/crisis.ts), instead of the controller's directive.
-      const directive = checkIn ? CHECK_IN_DIRECTIVE : closing ? null : (control?.beforeAnswer()?.directive ?? null);
+      const directive = checkIn && control ? control.checkIn().directive : closing ? null : (control?.beforeAnswer()?.directive ?? null);
       checkIn = false;
       if (directive) await dg.updateThink(think(directive));
       history.push({ role: "user", content: said1[0] });
