@@ -87,15 +87,30 @@ The evals also found Deepgram behaviors worth knowing: `UpdatePrompt` appends ra
 
 ## Data and privacy
 
+Where data goes:
+
+| Provider | What it gets | Retention |
+|---|---|---|
+| Anthropic | Resume text with emails, phone numbers, street addresses and profile links removed (Haiku reads it); after the call, the transcript, resume topics and planned answers (Sonnet writes feedback) | Per [Anthropic's policy](https://www.anthropic.com/legal/privacy) |
+| Deepgram | Mic audio, through our relay; the interviewer prompt (first name, headline, resume topics and flags, custom questions) and the whole conversation, which Deepgram passes to Claude as the think model. Every session sets `mip_opt_out` | Per [Deepgram's policy](https://deepgram.com/privacy) |
+| Clerk (signed in) | Google account name, email, picture | Per [Clerk's policy](https://clerk.com/legal/privacy) |
+| Vercel | Hosting request logs (IP addresses); cookieless Web Analytics | Per [Vercel's policy](https://vercel.com/legal/privacy-policy) |
+
+Where it's kept:
+
 | Data | Where it lives | Lifetime |
 |---|---|---|
 | Resume text, transcript, feedback, planned answers, voice measurements | The browser tab (`sessionStorage`) | Until the tab closes |
 | Interview audio | Browser memory | Until refresh |
-| Saved interviews (signed in): score, verdicts, tips, summary, best line | Neon Postgres | Until you delete them or your account |
-| Daily usage counts, recent upload types and sizes | Upstash Redis | 400 days / last 500 |
-| Waitlist emails | Upstash Redis | Until deleted |
+| Practice dates, theme choice | The browser (`localStorage`) | Until browser data is cleared |
+| Saved interviews (signed in): date, length, interviewer, condensed questions, verdicts, tips (may quote a few words), summary, why the best moment worked. No transcript, resume, audio or verbatim best line | Neon Postgres | Until the user skips or deletes one, deletes all, or deletes the account (webhook, plus the daily cleanup) |
+| Relay session (`voice:{id}`): Deepgram settings including the interviewer prompt | Upstash Redis | Deleted when the call closes; expires after ~30 min |
+| Rate-limit counters, keyed by hashed IP | Upstash Redis | 26 hours |
+| Upload records: type, size, outcome (never name or content) | Upstash Redis | Last 500 |
+| Daily usage counts | Upstash Redis | 400 days |
+| Waitlist emails | Upstash Redis | 12 months (daily cleanup), or on account deletion if linked |
 
-Resume text, transcripts and planned answers go to Anthropic, and mic audio to Deepgram, only to run the session. No transcripts, resumes or audio are ever saved server-side. The plain-language version is at [/privacy](https://talkaboutyourresume.vercel.app/privacy).
+Nothing from a practice session is shared with employers or sold. The plain-language version is at [/privacy](https://talkaboutyourresume.vercel.app/privacy); terms are at [/terms](https://talkaboutyourresume.vercel.app/terms).
 
 ## Tech stack
 
