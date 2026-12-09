@@ -374,9 +374,18 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     if (closed) return;
     if (status === "ended") return shutdown(RELAY_CLOSE.ended, "This interview has ended.");
     if (status === "replaced") {
-      timers.push(setTimeout(() => shutdown(RELAY_CLOSE.superseded, "Replaced by a newer connection."), OVERLAP_MS));
+      timers.push(setTimeout(closeIfReplaced, OVERLAP_MS));
       return;
     }
+    timers.push(setTimeout(checkSuperseded, SUPERSEDE_CHECK_MS));
+  };
+  // After the overlap, look again: if the newer part failed while warming up, this
+  // one holds the interview again (see releasePart) and carries on.
+  const closeIfReplaced = async () => {
+    const status = await leaseStatus(o.sessionId, conn).catch(() => "replaced" as const);
+    if (closed) return;
+    if (status === "ended") return shutdown(RELAY_CLOSE.ended, "This interview has ended.");
+    if (status === "replaced") return shutdown(RELAY_CLOSE.superseded, "Replaced by a newer connection.");
     timers.push(setTimeout(checkSuperseded, SUPERSEDE_CHECK_MS));
   };
   timers.push(setTimeout(checkSuperseded, SUPERSEDE_CHECK_MS));
