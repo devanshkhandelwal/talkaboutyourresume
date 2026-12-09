@@ -36,6 +36,7 @@ async function kvSet(k: string, value: string, ttlSeconds: number) {
 }
 
 export async function createVoiceSession(id: string, s: VoiceSession): Promise<void> {
+  // A ceiling: the relay deletes it as soon as the interview is over (releasePart, endVoiceSession).
   const ttl = Math.ceil((s.maxMs + GRACE_MS) / 1000) + 600;
   await kvSet(key(id), JSON.stringify(s), ttl);
 }
@@ -71,9 +72,12 @@ redis.call('HSET', KEYS[1], 'part', ARGV[1], 'conn', ARGV[2])
 redis.call('EXPIRE', KEYS[1], ARGV[5])
 return 1`;
 
-// KEYS[1] lease; ARGV conn, now, HANDOVER_MS. 1 a replaced connection closed (the
-// handover is done); 2 the new connection failed mid-handover (the old one holds the
-// interview again, so the browser can retry that part); 3 the last connection closed.
+// KEYS[1] lease, KEYS[2] the session; ARGV conn, now, HANDOVER_MS. 1 a replaced
+// connection closed (the handover is done); 2 the new connection failed mid-handover
+// (the old one holds the interview again, so the browser can retry that part); 3 the
+// last connection closed: the interview is over (the browser never reconnects to a
+// session; a new interview gets a new one), so it's marked ended and its Settings,
+// resume excerpts included, are deleted.
 const RELEASE = `
 local holder = redis.call('HGET', KEYS[1], 'conn')
 local prev = redis.call('HGET', KEYS[1], 'prev')
@@ -85,6 +89,8 @@ if prev and tonumber(ARGV[2]) - prevAt < tonumber(ARGV[3]) then
   redis.call('HDEL', KEYS[1], 'prev', 'prevAt')
   return 2
 end
+redis.call('HSET', KEYS[1], 'ended', '1')
+redis.call('DEL', KEYS[2])
 return 3`;
 
 type Lease = { part?: string; conn?: string; prev?: string; prevAt?: string; ended?: string };
@@ -112,6 +118,7 @@ function memoryRelease(l: Lease, conn: string, now: number): number {
     delete l.prevAt;
     return 2;
   }
+  l.ended = "1";
   return 3;
 }
 
@@ -135,9 +142,11 @@ export async function claimPart(id: string, part: number, conn: string): Promise
 /** Gives up connection `conn`'s claim when it closes. Returns what that meant (see RELEASE). */
 export async function releasePart(id: string, conn: string): Promise<number> {
   const now = Date.now();
-  if (redisEnabled) return Number(await redis(["EVAL", RELEASE, 1, leaseKey(id), conn, now, HANDOVER_MS]));
+  if (redisEnabled) return Number(await redis(["EVAL", RELEASE, 2, leaseKey(id), key(id), conn, now, HANDOVER_MS]));
   const lease = memoryLeases.get(id);
-  return lease ? memoryRelease(lease, conn, now) : 0;
+  const result = lease ? memoryRelease(lease, conn, now) : 0;
+  if (result === 3) memory.delete(key(id));
+  return result;
 }
 
 /** Whether connection `conn` still holds the interview, a newer part replaced it, or the interview has ended. */
@@ -150,14 +159,18 @@ export async function leaseStatus(id: string, conn: string): Promise<"current" |
 
 /**
  * Marks the interview over (the interviewer ended it): no connection may claim it
- * again, and connections still open close at their next check.
+ * again, and connections still open close at their next check. The Settings, with
+ * the resume excerpts in the prompt, are deleted; only the ended mark stays, for
+ * the lease's TTL.
  */
 export async function endVoiceSession(id: string): Promise<void> {
   if (redisEnabled) {
     await redis(["HSET", leaseKey(id), "ended", "1"]);
     await redis(["EXPIRE", leaseKey(id), LEASE_TTL_S]);
+    await redis(["DEL", key(id)]);
   } else {
     memoryLeases.set(id, { ...memoryLeases.get(id), ended: "1" });
+    memory.delete(key(id));
   }
 }
 
