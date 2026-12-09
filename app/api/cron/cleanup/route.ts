@@ -25,6 +25,10 @@ function authorized(req: NextRequest): boolean {
 /** Deletes interviews whose user Clerk no longer has. Returns how many accounts were cleaned up. */
 async function removeOrphans(): Promise<number> {
   if (!authEnabled || !dbEnabled || !process.env.CLERK_SECRET_KEY) return 0;
+  // A development Clerk instance knows none of production's accounts.
+  if (process.env.VERCEL_ENV === "production" && process.env.CLERK_SECRET_KEY.startsWith("sk_test_")) {
+    throw new Error("CLERK_SECRET_KEY is a development key in production; not deleting anything.");
+  }
   const ids = await listUserIds();
   if (ids.length === 0) return 0;
   const clerk = await clerkClient();
@@ -37,7 +41,7 @@ async function removeOrphans(): Promise<number> {
   }
   // Every account missing usually means the wrong Clerk instance (say, development
   // keys against the production database), not that everyone left. Don't delete.
-  if (gone.length === ids.length && ids.length >= 3) {
+  if (gone.length === ids.length) {
     throw new Error(`Clerk has none of the ${ids.length} accounts with saved interviews; check CLERK_SECRET_KEY.`);
   }
   for (const id of gone) await deleteInterviews(id);
