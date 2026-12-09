@@ -1,7 +1,7 @@
 import "./loadEnv";
 import { writeFileSync, readFileSync } from "node:fs";
 import { buildAgentSettings } from "@/lib/agentSettings";
-import { classifyQuestion, directiveFor, moveOnLine, type Action } from "@/lib/interviewControl";
+import { MOVE_ON_LINES, classifyQuestion, directiveFor, moveOnLine, type Action } from "@/lib/interviewControl";
 import { INTERVIEWERS } from "@/lib/interviewers";
 import { buildInterviewerPrompt } from "@/lib/prompts";
 import { replay, type Recorded } from "./controller";
@@ -154,7 +154,7 @@ async function fallback(c: Case): Promise<Row> {
     let forced = false;
     if (!movedOn(reply, topics)) {
       forced = true;
-      reply = `${reply} ${await dg.speak(moveOnLine(action, topics)!)}`;
+      reply = `${reply} ${await dg.speak(MOVE_ON_LINES[moveOnLine(action)!])}`;
     }
     const next = await dg.say(answerFor(reply));
     const backToNormal = !asksPractice(next, c.question, topics) && !CONFUSED.test(next) && questionMarks(next) <= 1;

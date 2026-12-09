@@ -9,7 +9,7 @@ import { MicLevel } from "@/components/MicLevel";
 import { costLedger } from "@/lib/cost";
 import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
-import { DEFAULT_POLICY, InterviewController } from "@/lib/interviewControl";
+import { DEFAULT_POLICY, InterviewController, MOVE_ON_LINES } from "@/lib/interviewControl";
 import { CLOSING_LINE, CLOSING_PROMPT, GOODBYE, GOODBYE_LINE, RESUME_FAILED_PROMPT, SILENCE, SILENCE_LINES, resumeArrivedPrompt, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
 import { store } from "@/lib/store";
@@ -276,7 +276,7 @@ export default function InterviewPage() {
             if (line.role === "user") controller.onCandidate(line.content);
             else {
               const moveOn = controller.onInterviewer(line.content);
-              if (moveOn) agentRef.current?.sayAtNextPause(moveOn);
+              if (moveOn) agentRef.current?.sayAtNextPause(MOVE_ON_LINES[moveOn]);
             }
           }
           if (!wrapping.current || line.role !== "assistant" || saidGoodbye.current) return;
