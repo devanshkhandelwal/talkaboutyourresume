@@ -106,7 +106,11 @@ const strings = (v: unknown, n: number) => (Array.isArray(v) ? v.map((x) => Stri
 
 // Input caps, so one call can't send Sonnet hundreds of thousands of tokens. A full
 // 15-minute interview is well under 40K characters of transcript.
-const MAX_BODY_BYTES = 60_000;
+// Counted in characters, like the transcript cap, so a transcript in another script
+// (several bytes a character) isn't refused before it reaches MAX_TRANSCRIPT_CHARS.
+const MAX_BODY_CHARS = 60_000;
+/** A UTF-8 character is at most 4 bytes: anything longer can't be under MAX_BODY_CHARS. */
+const MAX_BODY_BYTES = MAX_BODY_CHARS * 4;
 const MAX_TRANSCRIPT_CHARS = 40_000;
 const MAX_LINES = 200;
 const MAX_LINE_CHARS = 2000;
@@ -153,7 +157,7 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: "Bad request." }, { status: 400 });
   }
-  if (Buffer.byteLength(raw) > MAX_BODY_BYTES) return tooBig();
+  if (raw.length > MAX_BODY_CHARS) return tooBig();
   let body: { transcript?: unknown; profile?: unknown; plans?: unknown; interviewId?: unknown };
   try {
     body = JSON.parse(raw);
