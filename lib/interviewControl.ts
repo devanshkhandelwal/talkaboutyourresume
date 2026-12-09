@@ -55,15 +55,17 @@ const DODGES = new RegExp(
   "i",
 );
 /**
- * Nerves, not a dodge: "I'm panicking", "my mind went blank", "sorry, I can't
- * remember". Pressing again makes it worse, so the controller eases off instead.
+ * Nerves, not a dodge: "I'm panicking", "my mind went blank". Pressing again makes
+ * it worse, so the controller eases off instead. Only for a short answer with no
+ * number or name in it: "I'm nervous about demos, but I cut costs by 30 percent" is
+ * an answer. "Sorry, I can't remember" is left to the dodge rules (ask once for a
+ * ballpark).
  */
 const DISTRESS = new RegExp(
   [
     "\\bi'?m (so |really |just |kind of |a (little|bit) )?(panicking|freaking out|nervous|anxious|blanking|flustered)\\b",
     "\\bmy (mind|brain|head) (just )?(went|goes|is|'s) (completely |totally )?(blank|empty)\\b",
     "\\b(drawing|drew|draw) a (complete |total )?blank\\b",
-    "\\bsorry\\b[^.?!]{0,30}\\b(can'?t|cannot|don'?t) (remember|recall|think)\\b",
     "\\b(can'?t|cannot) think (straight|right now)\\b",
   ].join("|"),
   "i",
@@ -104,8 +106,8 @@ export function gradeAnswer(
   if (SILENT.test(answer)) return { grade: "dodged", missing: ["any answer (silence)"] };
   // "I've already answered that": the interviewer is going in circles.
   if (ALREADY_ANSWERED.test(answer)) return { grade: "repeated", missing: [] };
-  if (DISTRESS.test(answer)) return { grade: "distressed", missing: [] };
   const n = words(answer).length;
+  if (DISTRESS.test(answer) && n <= 30 && numbersIn(answer).length === 0 && count(answer, NAMES) === 0) return { grade: "distressed", missing: [] };
   const numbers = numbersIn(answer).filter((x) => !opts.said?.has(x)).length;
   const mine = count(answer, I_WORDS);
   const ours = count(answer, WE_WORDS);
