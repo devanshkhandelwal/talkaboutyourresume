@@ -11,13 +11,14 @@ import type { ResumeProfile } from "./types";
 // Pure functions, no I/O: the live interview, the evals and the offline replay
 // (evals/replay.ts) all run the same code.
 
-export type AnswerGrade = "solid" | "shaky" | "dodged" | "smalltalk" | "repeated";
+export type AnswerGrade = "solid" | "shaky" | "dodged" | "smalltalk" | "repeated" | "distressed";
 
 /** What the controller wants the interviewer to do next. */
 export type Action =
   | { kind: "none" } // let the model lead (a solid answer to a new question, small talk)
   | { kind: "dig"; reason: string } // a follow-up on the same story is fine
-  | { kind: "move_on"; to: MoveTarget; note?: Note; reason: string };
+  | { kind: "move_on"; to: MoveTarget; note?: Note; reason: string }
+  | { kind: "ease"; reason: string }; // they're flustered: stop digging on this story, offer an easier way in
 
 export type MoveTarget = { kind: "practice"; question: string } | { kind: "topic"; id: string; title: string } | { kind: "revisit"; note: Note } | { kind: "any" };
 
@@ -33,6 +34,8 @@ export type FollowUpPolicy = {
 };
 
 export const DEFAULT_POLICY: FollowUpPolicy = { maxFollowUps: 2, afterBudget: "revisit" };
+/** A 2-minute retry of one answer, whoever the interviewer: two follow-ups at most, then the close. */
+export const RETRY_POLICY: FollowUpPolicy = { maxFollowUps: 2, afterBudget: "note" };
 
 const words = (s: string) => s.split(/\s+/).filter(Boolean);
 const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
@@ -48,6 +51,20 @@ const DODGES = new RegExp(
     "\\b(i'?d )?rather not (guess|say)",
     "\\bi'?d have to (check|dig|look)",
     "\\bnot sure\\b|\\bno idea\\b|\\bit'?s complicated\\b",
+  ].join("|"),
+  "i",
+);
+/**
+ * Nerves, not a dodge: "I'm panicking", "my mind went blank", "sorry, I can't
+ * remember". Pressing again makes it worse, so the controller eases off instead.
+ */
+const DISTRESS = new RegExp(
+  [
+    "\\bi'?m (so |really |just |kind of |a (little|bit) )?(panicking|freaking out|nervous|anxious|blanking|flustered)\\b",
+    "\\bmy (mind|brain|head) (just )?(went|goes|is|'s) (completely |totally )?(blank|empty)\\b",
+    "\\b(drawing|drew|draw) a (complete |total )?blank\\b",
+    "\\bsorry\\b[^.?!]{0,30}\\b(can'?t|cannot|don'?t) (remember|recall|think)\\b",
+    "\\b(can'?t|cannot) think (straight|right now)\\b",
   ].join("|"),
   "i",
 );
@@ -82,6 +99,7 @@ export function gradeAnswer(
   if (SILENT.test(answer)) return { grade: "dodged", missing: ["any answer (silence)"] };
   // "I've already answered that": the interviewer is going in circles.
   if (ALREADY_ANSWERED.test(answer)) return { grade: "repeated", missing: [] };
+  if (DISTRESS.test(answer)) return { grade: "distressed", missing: [] };
   const n = words(answer).length;
   const numbers = numbersIn(answer).filter((x) => !opts.said?.has(x)).length;
   const mine = count(answer, I_WORDS);
@@ -167,10 +185,12 @@ export type ControlState = {
   asked: Set<string>; // practice questions and topic ids already covered
   notes: Note[];
   revisited: Set<string>;
+  /** The candidate got flustered on this story: no more digging on it. */
+  eased: boolean;
 };
 
 export function initialState(): ControlState {
-  return { story: "warmup", storyQuestions: [], followUps: 0, asked: new Set(), notes: [], revisited: new Set() };
+  return { story: "warmup", storyQuestions: [], followUps: 0, asked: new Set(), notes: [], revisited: new Set(), eased: false };
 }
 
 /** Updates the state with what the interviewer just asked. */
@@ -184,10 +204,12 @@ export function onInterviewerTurn(s: ControlState, text: string, kind: { kind: Q
     s.asked.add(kind.match!);
     s.storyQuestions = [text];
     s.followUps = 0;
+    s.eased = false;
   } else if (kind.kind === "transition") {
     s.story = `other:${text.slice(0, 40)}`;
     s.storyQuestions = [text];
     s.followUps = 0;
+    s.eased = false;
   } else if (kind.kind === "followup") {
     s.followUps += 1;
     s.storyQuestions.push(text);
@@ -221,10 +243,17 @@ export function decide(s: ControlState, grade: { grade: AnswerGrade; missing: st
   if (grade.grade === "repeated") {
     return { kind: "move_on", to: target(), reason: "candidate says they already answered" };
   }
+  // Nerves aren't a dodge: stop digging on this story and offer an easier way in.
+  if (grade.grade === "distressed") {
+    s.eased = true;
+    return { kind: "ease", reason: "candidate is flustered" };
+  }
   if (grade.grade === "solid") {
     // A complete answer gets no more digging, from any interviewer.
     return s.followUps > 0 || c.practiceDue ? { kind: "move_on", to: target(), reason: "complete answer" } : { kind: "none" };
   }
+  // A story they got flustered on isn't dug into or noted; the next turn moves off it (beforeAnswer).
+  if (s.eased) return { kind: "none" };
   if (s.followUps < c.policy.maxFollowUps && !c.practiceDue) {
     return { kind: "dig", reason: `${grade.grade}: missing ${grade.missing.join(", ")}` };
   }
@@ -247,8 +276,16 @@ export function decide(s: ControlState, grade: { grade: AnswerGrade; missing: st
 
 const quote = (s: string) => `"${s.replace(/\s+/g, " ").replace(/"/g, "'").replace(/[<>]/g, "").trim()}"`;
 
+/** The one-turn instruction after the candidate got flustered on a story (an "ease" action). */
+export const EASE_DIRECTIVE =
+  "This overrides the follow-up rules above for your next reply only, and replaces any earlier directive. The candidate got flustered on the current story (nervous, or their mind went blank). Don't ask anything more about that story and don't ask for the missing detail again. Say one brief, kind line about the situation, not about their performance, like \"No pressure.\", then ask an easier, open question about a different part of their experience, one they can answer from memory.";
+
+/** Said right after the interviewer's reply if it pressed a flustered candidate again: an easier way into the same story. */
+export const EASE_LINE = "Actually, let's leave that detail there. No pressure, that happens to everyone. What part of it do you remember best?";
+
 /** The one-turn instruction for a move-on, sent while the candidate is still answering. */
 export function directiveFor(action: Action, n: number, topics: Topic[] = [], opts: { followThrough?: boolean } = {}): string | null {
+  if (action.kind === "ease") return `DIRECTIVE ${n}. ${EASE_DIRECTIVE}`;
   if (action.kind !== "move_on") return null;
   const to = action.to;
   // After the spoken move-on line (moveOnLine): the candidate has heard where this is going.
@@ -277,17 +314,20 @@ Resume topic: ${quote(to.title)}${t ? `\nResume says: ${quote(t.claim)}` : ""}`;
  * The spoken fallback when the interviewer ignored a directive, said right after its
  * reply like the close. Fixed words only: the voice reads it out verbatim, so it never
  * carries a practice question or resume text. The model asks the actual question in
- * its next reply, steered by a follow-through directive.
+ * its next reply, steered by a follow-through directive. "ease" is said instead when it
+ * pressed a flustered candidate again.
  */
 export const MOVE_ON_LINES = {
   moveOnPractice: "Actually, let's leave that there and move to one of the questions you wanted to practice. Ready?",
   moveOnTopic: "Actually, let's leave that there and talk about another part of your resume. Sound good?",
   moveOnRevisit: "Actually, let me go back to something from earlier. Is that okay?",
+  ease: EASE_LINE,
 } as const;
 export type MoveOnLineId = keyof typeof MOVE_ON_LINES;
 
 /** Which move-on line to say when the interviewer ignored a move-on, or null if there's none. */
 export function moveOnLine(action: Action): MoveOnLineId | null {
+  if (action.kind === "ease") return "ease";
   if (action.kind !== "move_on") return null;
   const to = action.to;
   if (to.kind === "practice") return "moveOnPractice";
@@ -362,7 +402,11 @@ export function actionFromSpec(spec: unknown, practice: string[], topics: Topic[
 export const topicsOf = (p: ResumeProfile): Topic[] => p.topics.map((t) => ({ id: t.id ?? t.title, title: t.title, claim: t.claim }));
 
 /** Lines the controller makes the interviewer say start like this. */
-export const isMoveOnLine = (text: string) => /^Actually, (let's leave that there|let me go back to something from earlier)/.test(text.trim());
+export const isMoveOnLine = (text: string) => /^Actually, (let's leave that (detail )?there|let me go back to something from earlier)/.test(text.trim());
+
+/** An interviewer reply that asks for the same thing again: a number, a ballpark, or a question it already asked. */
+const PRESSING = /\b(ballpark|rough(ly)?|estimate|even (a|an|just)|exact(ly)?|specific(ally)?|guess|think back|try again)\b/i;
+const presses = (text: string, earlier: string[]) => QUANTITY.test(text) || PRESSING.test(text) || isRepeat(text, earlier);
 
 
 // ---------------------------------------------------------------------------
@@ -392,6 +436,11 @@ export type ControllerOptions = {
   practiceDeadlines?: number[];
   /** True in the last few minutes: the time to come back to a noted answer. */
   nearEnd?: () => boolean;
+  /**
+   * A retry of one answer: no small talk to wait out (the greeting and their reply),
+   * and moving on means the answer is done, so the app closes instead (closeDue).
+   */
+  retry?: boolean;
 };
 
 export class InterviewController {
@@ -418,6 +467,8 @@ export class InterviewController {
   private throughNow = false;
   /** The interview is ending for the candidate's wellbeing (lib/crisis.ts): no more steering. */
   private stopped = false;
+  /** A retry that's done (follow-ups spent, or a complete answer): the app should close now. */
+  closeDue = false;
   readonly log: { line: number; event: string }[] = [];
 
   constructor(private o: ControllerOptions) {}
@@ -461,7 +512,7 @@ export class InterviewController {
 
   /** The candidate started answering. Returns a directive to send now, or null. */
   beforeAnswer(): Steer | null {
-    if (this.stopped || this.expected || this.s.story === "warmup") return null;
+    if (this.stopped || this.closeDue || this.expected || this.s.story === "warmup") return null;
     if (this.followThrough) {
       const action = this.followThrough;
       this.followThrough = null;
@@ -471,22 +522,31 @@ export class InterviewController {
       this.log.push({ line: this.lines, event: `directive: ${action.kind === "move_on" ? action.reason : ""} (follow-through)` });
       return this.steer(action, true);
     }
+    let action: Action;
+    let queued = "";
     if (this.queued) {
-      const action = this.queued;
+      action = this.queued;
       this.queued = null;
-      this.expected = action;
-      this.directed = true;
-      this.log.push({ line: this.lines, event: `directive: ${action.kind === "move_on" ? action.reason : ""} (queued)` });
-      return this.steer(action);
+      queued = " (queued)";
+    } else if (this.s.eased) {
+      // They got flustered on this story last time: off it, gently.
+      action = { kind: "ease", reason: "after a flustered answer" };
+    } else {
+      const c = this.context();
+      if (this.s.followUps < c.policy.maxFollowUps && !c.practiceDue) return null;
+      // Spent budget or an overdue practice question: move on whatever they say.
+      action = decide({ ...this.s, notes: [...this.s.notes], asked: new Set(this.s.asked) }, { grade: "shaky", missing: [] }, c);
+      if (action.kind !== "move_on") return null;
     }
-    const c = this.context();
-    if (this.s.followUps < c.policy.maxFollowUps && !c.practiceDue) return null;
-    // Spent budget or an overdue practice question: move on whatever they say.
-    const action = decide({ ...this.s, notes: [...this.s.notes], asked: new Set(this.s.asked) }, { grade: "shaky", missing: [] }, c);
-    if (action.kind !== "move_on") return null;
+    if (this.o.retry && action.kind !== "dig" && action.kind !== "none") {
+      // A retry is one answer: moving off it means it's done.
+      this.closeDue = true;
+      this.log.push({ line: this.lines, event: `retry done: ${action.reason}` });
+      return null;
+    }
     this.expected = action;
     this.directed = true;
-    this.log.push({ line: this.lines, event: `directive: ${action.reason}` });
+    this.log.push({ line: this.lines, event: `directive: ${action.kind === "move_on" || action.kind === "ease" ? action.reason : ""}${queued}` });
     return this.steer(action);
   }
 
@@ -501,7 +561,15 @@ export class InterviewController {
     for (const n of numbersIn(text)) this.said.add(n);
     const action = decide(this.s, grade, this.context());
     if (action.kind === "move_on" && action.to.kind === "revisit") this.s.revisited.add(action.to.note.story);
-    if (action.kind === "move_on" && !this.expected && !this.followThrough) {
+    if (action.kind === "ease") {
+      // Flustered: check the reply already underway, and drop a move-on (a practice
+      // question isn't an easier way in).
+      this.expected = action;
+      this.queued = null;
+      this.followThrough = null;
+      this.directed = false;
+      this.log.push({ line: this.lines, event: "flustered: ease off" });
+    } else if (action.kind === "move_on" && !this.expected && !this.followThrough) {
       if (grade.grade === "repeated") {
         // "You already asked me that": don't wait a turn.
         this.expected = action;
@@ -527,7 +595,15 @@ export class InterviewController {
     if (this.expected) {
       const kind = classifyQuestion(text, { practice: this.o.practice, topics: this.o.topics, warmup: false });
       const left = !WARMUP_AGAIN.test(text) && (kind.kind === "practice" || kind.kind === "topic" || kind.kind === "transition" || kind.kind === "closing");
-      if (this.throughNow) {
+      if (this.expected.kind === "ease") {
+        // Only step in if it pressed them again; a gentle question on the same story is fine.
+        if (!left && presses(text, this.s.storyQuestions)) {
+          fallback = "ease";
+          this.log.push({ line: this.lines, event: "pressed a flustered candidate; said the ease line" });
+        } else {
+          this.log.push({ line: this.lines, event: !left ? "eased on the same story" : this.directed ? "directive followed" : "moved on by itself" });
+        }
+      } else if (this.throughNow) {
         // The line has been said once already; don't say it again.
         this.log.push({ line: this.lines, event: left ? "directive followed" : "follow-through ignored" });
       } else if (!left) {
@@ -549,12 +625,14 @@ export class InterviewController {
       }
     }
     this.lastQuestion = text;
-    const kind = classifyQuestion(text, { practice: this.o.practice, topics: this.o.topics, warmup: this.lines < 4 });
+    const kind = classifyQuestion(text, { practice: this.o.practice, topics: this.o.topics, warmup: this.lines < (this.o.retry ? 2 : 4) });
     onInterviewerTurn(this.s, text, kind);
     this.lines++;
     // The fallback line is an interviewer line too: it leaves the story. The question it
     // announced comes in the next reply, steered by a follow-through directive.
-    if (fallback && announced) {
+    if (fallback === "ease") {
+      onInterviewerTurn(this.s, EASE_LINE, classifyQuestion(EASE_LINE, { practice: this.o.practice, topics: this.o.topics, warmup: false }));
+    } else if (fallback && announced) {
       onInterviewerTurn(this.s, MOVE_ON_LINES[fallback], { kind: "transition" });
       this.queued = null;
       this.followThrough = announced;

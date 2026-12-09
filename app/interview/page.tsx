@@ -9,7 +9,7 @@ import { MicLevel } from "@/components/MicLevel";
 import { costLedger } from "@/lib/cost";
 import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
-import { DEFAULT_POLICY, InterviewController, topicsOf } from "@/lib/interviewControl";
+import { DEFAULT_POLICY, InterviewController, RETRY_POLICY, topicsOf } from "@/lib/interviewControl";
 import { isCrisis, isCrisisReply } from "@/lib/crisis";
 import { CLOSING_LINE, GOODBYE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
@@ -258,18 +258,20 @@ export default function InterviewPage() {
       const practice: string[] = Array.isArray(data.questions) ? data.questions.filter((q: unknown): q is string => typeof q === "string") : [];
 
       // The app decides when to move on and the model words it (lib/interviewControl.ts).
-      // Not for a retry, which digs into one answer on purpose.
+      // A retry digs into its one answer, at most two follow-ups, then closes.
       const persona = getInterviewer(interviewerId);
-      const controller = retryTopic
-        ? null
-        : new InterviewController({
-            policy: persona.followUps ?? DEFAULT_POLICY,
-            // The ones the interviewer's prompt has, as the server screened them.
-            practice,
-            topics: mode === "general" || !ready ? [] : topicsOf(ready),
-            // The last five minutes: time to come back to an answer that stayed vague.
-            nearEnd: () => maxMsRef.current > 0 && Date.now() - startedAt.current > maxMsRef.current - 5 * 60_000,
-          });
+      const controller = new InterviewController(
+        retryTopic
+          ? { policy: RETRY_POLICY, practice: [], topics: [], retry: true }
+          : {
+              policy: persona.followUps ?? DEFAULT_POLICY,
+              // The ones the interviewer's prompt has, as the server screened them.
+              practice,
+              topics: mode === "general" || !ready ? [] : topicsOf(ready),
+              // The last five minutes: time to come back to an answer that stayed vague.
+              nearEnd: () => maxMsRef.current > 0 && Date.now() - startedAt.current > maxMsRef.current - 5 * 60_000,
+            },
+      );
 
       controllerRef.current = controller;
       const agent = new InterviewAgent({
@@ -278,6 +280,11 @@ export default function InterviewPage() {
           if (wrapping.current || wellbeing.current || !controller) return;
           const steer = controller.beforeAnswer();
           if (steer) agentRef.current?.steer(steer);
+          // A retry that's done (follow-ups spent, or they got flustered): close instead of digging on.
+          if (controller.closeDue) {
+            wrapping.current = true;
+            agentRef.current?.closeAtNextPause({ id: "closing" }, "closing");
+          }
         },
         onLine: (line) => {
           linesRef.current = [...linesRef.current, line];
@@ -345,6 +352,8 @@ export default function InterviewPage() {
       maxMsRef.current = maxMs;
       timers.current.push(
         setTimeout(() => {
+          // A retry may have closed already (controller.closeDue).
+          if (wrapping.current) return;
           wrapping.current = true;
           // The app, not the model, decides when to close (see CLOSING_LINE in lib/prompts.ts).
           agent.closeAtNextPause({ id: "closing" }, "closing");
