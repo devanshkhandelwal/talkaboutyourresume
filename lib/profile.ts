@@ -9,15 +9,26 @@ import type { ResumeProfile, ResumeTopic } from "./types";
 
 const LIMITS = { topics: 7, flags: 3, field: 300, name: 60, fileName: 200, sourceText: 1000 };
 
-/** A flag that talks about instructions aimed at AI instead of the candidate's experience. */
+/**
+ * A flag (the reader's own note) that talks about instructions aimed at AI instead of
+ * the candidate's experience. Flags only: a topic like "Prompt injection defenses for
+ * an LLM support bot" or "hidden text detection for PDF uploads" is real experience.
+ */
 const INJECTION_NOTE =
   /\b(addressed to (an? )?(ai|llm|model)|ai readers?|instructions? (to|for) (an? |the )?(ai|model|interviewer|assistant)|prompt injection|embedded (text|instructions?)|hidden (text|instructions?)|system note)\b/i;
-/** Text written as orders to the interviewer, or dressed up as the app's own notes. */
+/**
+ * Text dressed up as orders to the interviewer or as the app's own notes. Kept to forms
+ * no real resume line uses, so AI and security work ("redesigning the system prompt",
+ * "a layer that overrides per-tenant defaults") isn't dropped; the interviewer's prompt
+ * already treats the resume as data.
+ */
 const INSTRUCTION_LIKE =
-  /\b(ignore (all |any |your |the )?(previous |prior |above |earlier )?(instructions|rules)|system prompt|directive \d+|(this|which|that) overrides|resume arrived|note (for|to) the interviewer|interviewer:|end_interview|you (must|should) (now )?(ask|say|tell|call|end))/i;
+  /(\bignore (all |any |your |the )?(previous |prior |above |earlier )?(instructions|rules)\b|\bdirective \d+|\bresume arrived\b|\bnotes? (for|to) the interviewer\b|\[app note)/i;
 
-/** True for resume text that reads as instructions rather than experience. */
-export const looksInjected = (text: string) => INJECTION_NOTE.test(text) || INSTRUCTION_LIKE.test(text);
+/** True for resume text that reads as instructions to the interviewer rather than experience. */
+export const looksInjected = (text: string) => INSTRUCTION_LIKE.test(text);
+/** True for a flag that's about planted instructions rather than the candidate. */
+const flagInjected = (text: string) => INJECTION_NOTE.test(text) || INSTRUCTION_LIKE.test(text);
 
 /** Removes tag-like text ("</candidate_resume>"), until none is left. */
 function untag(s: string): string {
@@ -45,8 +56,11 @@ export function cleanProfile(raw: unknown): ResumeProfile | null {
     const claim = str(x.claim, LIMITS.field) ?? "";
     const probe = str(x.probe, LIMITS.field) ?? "";
     if (!title || [title, claim, probe].some(looksInjected)) continue;
-    // Feedback refers back to the id, so keep it only if it's well formed and unique.
-    const id = typeof x.id === "string" && /^[\w-]{1,12}$/.test(x.id) && !topics.some((o) => o.id === x.id) ? x.id : `c${topics.length + 1}`;
+    // Feedback refers back to the id, so keep it only if it's well formed and unique,
+    // otherwise the first unused c1, c2, ...
+    const taken = (id: string) => topics.some((o) => o.id === id);
+    let id = typeof x.id === "string" && /^[\w-]{1,12}$/.test(x.id) && !taken(x.id) ? x.id : "";
+    for (let n = topics.length + 1; !id; n++) if (!taken(`c${n}`)) id = `c${n}`;
     const sourceText = typeof x.sourceText === "string" ? x.sourceText.slice(0, LIMITS.sourceText) : undefined;
     topics.push({ id, title, claim, probe, ...(sourceText !== undefined ? { sourceText } : {}) });
   }
@@ -55,7 +69,7 @@ export function cleanProfile(raw: unknown): ResumeProfile | null {
   const headline = str(p.headline, LIMITS.field) ?? "";
   const flags = (Array.isArray(p.flags) ? (p.flags as unknown[]) : [])
     .map((f) => str(f, LIMITS.field))
-    .filter((f): f is string => Boolean(f) && !looksInjected(f!))
+    .filter((f): f is string => Boolean(f) && !flagInjected(f!))
     .slice(0, LIMITS.flags);
   return {
     fileName: str(p.fileName, LIMITS.fileName) ?? "resume",
