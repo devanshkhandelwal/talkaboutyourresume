@@ -90,10 +90,10 @@ export default function Privacy() {
         <h2 style={H2}>What our server keeps (Upstash Redis)</h2>
         <ul className="muted" style={UL}>
           <li>
-            During a call, a record of the session, including the interviewer&apos;s instructions with your resume excerpts. It&apos;s deleted when the call
-            closes, and expires after about 30 minutes if it isn&apos;t.
+            During a call, a record of the session, including the interviewer&apos;s instructions with your resume excerpts. It&apos;s deleted when the
+            interview ends or the call disconnects. If that fails, it expires within about 30 minutes.
           </li>
-          <li>Daily usage limits, counted against a hashed version of your IP address, not the address itself. They expire after 26 hours.</li>
+          <li>Daily usage limits, counted against a keyed hash of your IP address, not the address itself. They expire after 26 hours.</li>
           <li>The type, size and outcome of the last 500 resume uploads (for example &ldquo;PDF, 180 KB, read&rdquo;), never the file name or contents.</li>
           <li>Daily totals of a few steps, like how many interviews were started or finished. These are counts only, not tied to you.</li>
           <li>Waitlist emails, if you give one. They&apos;re deleted after 12 months, or sooner if you ask.</li>

@@ -56,7 +56,7 @@ flowchart LR
   S & R & F -.->|counts| U[("Upstash Redis")]
 ```
 
-- **The server never sees your audio.** `/api/session` exchanges the Deepgram key for a temporary token that expires two minutes after the interview's time limit; the browser opens the voice WebSocket with it directly. The real key never leaves the server.
+- **Audio passes through, never stored.** In production the browser's voice WebSocket goes to our relay (`/api/voice`), which holds the Deepgram key and the session's Settings and forwards audio both ways without keeping it. Direct mode (a temporary Deepgram token in the browser) only runs with `ALLOW_DIRECT_VOICE=1`. The real key never leaves the server.
 - **Reliable JSON from Claude.** `askJson` in `lib/claude.ts` has Claude answer by calling a tool whose input schema is the exact shape needed, so routes get parsed, typed objects.
 - **Gapless, interruptible audio.** An AudioWorklet (`public/mic-processor.js`) turns the mic into 16 kHz PCM off the main thread; replies are scheduled back to back on the audio clock and all stop at once on barge-in.
 - **The app drives the flow; the model words it.** Told to "wrap up", the model kept digging (0 of 4 closed in tests), so the app makes the interviewer say the closing line at the next pause (`InjectAgentMessage`) and adds closing rules (`UpdatePrompt`, which appends); a goodbye line is the fallback. One Settings builder (`lib/agentSettings.ts`) serves the app and the evals.
@@ -104,8 +104,8 @@ Where it's kept:
 | Interview audio | Browser memory | Until refresh |
 | Practice dates, theme choice | The browser (`localStorage`) | Until browser data is cleared |
 | Saved interviews (signed in): date, length, interviewer, condensed questions, verdicts, tips (may quote a few words), summary, why the best moment worked. No transcript, resume, audio or verbatim best line | Neon Postgres | Until the user skips or deletes one, deletes all, or deletes the account (webhook, plus the daily cleanup) |
-| Relay session (`voice:{id}`): Deepgram settings including the interviewer prompt | Upstash Redis | Deleted when the call closes; expires after ~30 min |
-| Rate-limit counters, keyed by hashed IP | Upstash Redis | 26 hours |
+| Relay session (`voice:{id}`): Deepgram settings including the interviewer prompt | Upstash Redis | Deleted when the interview ends or its last connection closes; otherwise the TTL (~27 min) |
+| Rate-limit counters, keyed by an HMAC of the IP | Upstash Redis | 26 hours |
 | Upload records: type, size, outcome (never name or content) | Upstash Redis | Last 500 |
 | Daily usage counts | Upstash Redis | 400 days |
 | Waitlist emails | Upstash Redis | 12 months (daily cleanup), or on account deletion if linked |
