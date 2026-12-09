@@ -107,17 +107,6 @@ export async function POST(req: NextRequest) {
   const { who, userId } = await quoteeFor(req);
   const refusal = await signInRefusal(userId, "get feedback");
   if (refusal) return refusal;
-  // Fails closed, like the interview limit: a Redis error or timeout is "busy", not "no limit".
-  let allowed: boolean;
-  try {
-    if (!(await underBudget())) return capacityResponse();
-    allowed = await takeDailyFeedback(who);
-  } catch (err) {
-    return busyResponse("feedback", err);
-  }
-  if (!allowed) {
-    return NextResponse.json({ error: "That's a lot of feedback for one day. Try again tomorrow." }, { status: 429 });
-  }
   try {
     const { transcript, profile, plans: rawPlans } = (await req.json()) as {
       transcript: TranscriptLine[];
@@ -128,6 +117,20 @@ export async function POST(req: NextRequest) {
     if (!Array.isArray(transcript) || transcript.length === 0) {
       return NextResponse.json({ error: "No transcript." }, { status: 400 });
     }
+
+    // Counted only once the request is valid. Fails closed, like the interview limit:
+    // a Redis error or timeout is "busy", not "no limit".
+    let allowed: boolean;
+    try {
+      if (!(await underBudget())) return capacityResponse();
+      allowed = await takeDailyFeedback(who);
+    } catch (err) {
+      return busyResponse("feedback", err);
+    }
+    if (!allowed) {
+      return NextResponse.json({ error: "That's a lot of feedback for one day. Try again tomorrow." }, { status: 429 });
+    }
+
     const lines = transcript
       .slice(-200)
       .map((t) => `${t.role === "user" ? "CANDIDATE" : "INTERVIEWER"}: ${String(t.content).slice(0, 2000)}`)

@@ -36,15 +36,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Resume reading isn't available right now." }, { status: 503 });
   }
   // Fails closed, like the interview limit: a Redis error or timeout is "busy", not "no limit".
-  let allowed: boolean;
   try {
     if (!(await underBudget())) return capacityResponse();
-    allowed = await takeDailyResumeRead((await quoteeFor(req)).who);
   } catch (err) {
     return busyResponse("resume", err);
-  }
-  if (!allowed) {
-    return NextResponse.json({ error: "You've read a lot of resumes today. Try again tomorrow." }, { status: 429 });
   }
   let file: File | null = null;
   // Type, size and outcome only; the file name and content are never stored.
@@ -72,6 +67,17 @@ export async function POST(req: NextRequest) {
         { error: "We couldn't read much text from that file. Is it a scanned image? Try exporting it as a PDF from Word or Google Docs." },
         { status: 422 },
       );
+    }
+
+    // A read only counts once the file turned out to be readable.
+    let allowed: boolean;
+    try {
+      allowed = await takeDailyResumeRead((await quoteeFor(req)).who);
+    } catch (err) {
+      return busyResponse("resume", err);
+    }
+    if (!allowed) {
+      return NextResponse.json({ error: "You've read a lot of resumes today. Try again tomorrow." }, { status: 429 });
     }
 
     // Checked and capped like /api/session will (lib/resumeReader.ts, lib/profile.ts).

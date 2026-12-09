@@ -179,14 +179,22 @@ const DAILY = {
  * Counts one use of `kind` today; true while it's within the limit.
  * Throws if Redis is down, slow, or (in production) not configured.
  */
-async function takeDaily(kind: keyof typeof DAILY, who: Quotee): Promise<boolean> {
+async function takeDaily(kind: keyof typeof DAILY, who: Quotee, key = `${kind}:${easternDay()}:${who.key}`): Promise<boolean> {
   if (!limitsOn()) return true;
-  const key = `${kind}:${easternDay()}:${who.key}`;
   return (await incrWithTtl(key, 60 * 60 * 26)) <= (who.account ? DAILY[kind].account : DAILY[kind].ip);
 }
 
-export function takeDailyInterview(who: Quotee): Promise<boolean> {
-  return takeDaily("interviews", who);
+/** Like the others, plus the counter's key, so a slot that never got used can be given back. */
+export async function takeDailyInterview(who: Quotee): Promise<{ allowed: boolean; key: string }> {
+  const key = `interviews:${easternDay()}:${who.key}`;
+  return { allowed: await takeDaily("interviews", who, key), key };
+}
+
+/** Gives one use back to a daily counter taken by takeDaily* (never below zero). */
+export async function giveBackDaily(key: string): Promise<void> {
+  if (!redisEnabled) return;
+  const [n] = await redisTx([["DECR", key]]);
+  if (Number(n) < 0) await redis(["INCR", key]);
 }
 export function takeDailyResumeRead(who: Quotee): Promise<boolean> {
   return takeDaily("resume-reads", who);

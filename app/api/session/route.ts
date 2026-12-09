@@ -4,7 +4,8 @@ import { buildInterviewerPrompt, isInterviewMode, newNonce } from "@/lib/prompts
 import { buildAgentSettings } from "@/lib/agentSettings";
 import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { screenQuestion } from "@/lib/screen";
-import { busyResponse, envInt, takeDailyInterview, trackEvent } from "@/lib/limits";
+import { busyResponse, envInt, giveBackDaily, takeDailyInterview, trackEvent } from "@/lib/limits";
+import { recordInterview } from "@/lib/interviewRecord";
 import { quoteeFor, signInRefusal } from "@/lib/quota";
 import { INTERVIEW_COST_ESTIMATE_USD, capacityResponse, refundInterview, reserveInterview } from "@/lib/budget";
 import { createVoiceSession, relayAvailable } from "@/lib/voice/sessions";
@@ -92,22 +93,37 @@ export async function POST(req: NextRequest) {
   // The day's budget first (a refusal there costs nobody a slot), then the person's
   // limit. Both fail closed: a Redis error or timeout is "busy", not "no limit".
   const estimate = (INTERVIEW_COST_ESTIMATE_USD * sessionMinutes) / minutes;
-  let allowed: boolean;
+  let quota: { allowed: boolean; key: string };
   let reserved = false;
   try {
     if (!(await reserveInterview(estimate))) return capacityResponse();
     reserved = true;
-    allowed = await takeDailyInterview(who);
+    quota = await takeDailyInterview(who);
   } catch (err) {
     if (reserved) await refundInterview(estimate);
     return busyResponse("session", err);
   }
-  if (!allowed) {
+  if (!quota.allowed) {
     await refundInterview(estimate);
     return NextResponse.json(
       { error: "You've hit today's limit for free practice interviews. Come back tomorrow!" },
       { status: 429 },
     );
+  }
+  // The interview couldn't be set up: it shouldn't count against anyone.
+  const giveBack = async () => {
+    await refundInterview(estimate);
+    await giveBackDaily(quota.key).catch((err) => console.error("[session] couldn't give the slot back", err));
+  };
+
+  // The browser can return the slot if the mic or connection fails at the start
+  // (/api/session/release), and feedback is only written for an interview started here.
+  const interviewId = crypto.randomUUID();
+  try {
+    await recordInterview(interviewId, { quotaKey: quota.key, who: who.key, startedAt: Date.now(), usd: estimate });
+  } catch (err) {
+    await giveBack();
+    return busyResponse("session", err);
   }
 
   const interviewer = getInterviewer(body.interviewerId);
@@ -155,7 +171,7 @@ export async function POST(req: NextRequest) {
       await createVoiceSession(sessionId, { settings, startedAt: Date.now(), maxMs: sessionMinutes * 60_000, profile, questions: mode === "resume" ? [] : questions, mode, nonce });
     } catch (err) {
       console.error("[session] couldn't create the voice session", err);
-      await refundInterview(estimate);
+      await giveBack();
       return NextResponse.json({ error: "Couldn't start the voice session. Please try again." }, { status: 502 });
     }
     voice = { kind: "relay", sessionId };
@@ -165,7 +181,7 @@ export async function POST(req: NextRequest) {
       access_token = await grantDeepgramToken(key, directTokenTtl(sessionMinutes));
     } catch (err) {
       console.error("[session] deepgram grant failed", err);
-      await refundInterview(estimate);
+      await giveBack();
       return NextResponse.json({ error: "Couldn't start the voice session. Please try again." }, { status: 502 });
     }
 
@@ -183,6 +199,7 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     voice,
+    interviewId,
     maxMinutes: sessionMinutes,
     interviewer: { id: interviewer.id, name: interviewer.name },
     // The practice questions the interviewer has, in order (the controller indexes them).

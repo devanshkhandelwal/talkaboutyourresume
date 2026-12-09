@@ -28,6 +28,17 @@ type Phase = "lobby" | "starting" | "live" | "ending";
 /** The app's own lines for a quiet candidate, to tell them apart from the interviewer's replies. */
 const silenceLines = new Set<string>(Object.values(SILENCE_LINES));
 
+/** Returns an interview's daily slot (app/api/session/release). keepalive: the page may be going away. */
+function releaseSlot(interviewId: string | null) {
+  if (!interviewId) return;
+  void fetch("/api/session/release", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ interviewId }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
 export default function InterviewPage() {
   const router = useRouter();
   const [profile, setProfile] = useState<ResumeProfile | null>(null);
@@ -63,6 +74,10 @@ export default function InterviewPage() {
   const endedByRef = useRef<InterviewSession["endedBy"]>(undefined);
   const linesRef = useRef<TranscriptLine[]>([]);
   const startedAt = useRef(0);
+  /** From /api/session: names this interview for feedback, and for giving its slot back. */
+  const interviewIdRef = useRef<string | null>(null);
+  /** Set when the voice connection reported an error during the interview. */
+  const voiceFailed = useRef(false);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const wrapping = useRef(false);
   /** Interviewer replies since the closing line, or null before it's been said. */
@@ -186,8 +201,14 @@ export default function InterviewPage() {
     timers.current.forEach(clearTimeout);
     agentRef.current?.stop();
     camStream.current?.getTracks().forEach((t) => t.stop());
+    // The connection failed before they said anything, early on: that interview didn't
+    // really happen, so give its daily slot back (the server allows it for 2 minutes).
+    if (voiceFailed.current && !linesRef.current.some((l) => l.role === "user") && Date.now() - startedAt.current < 2 * 60_000) {
+      releaseSlot(interviewIdRef.current);
+    }
     store.setSession({
       interviewerId,
+      interviewId: interviewIdRef.current ?? undefined,
       retryTopic,
       startedAt: startedAt.current,
       endedAt: Date.now(),
@@ -244,6 +265,7 @@ export default function InterviewPage() {
     setMicCheck("off");
     setError(null);
     setNeedSignIn(false);
+    voiceFailed.current = false;
     setPhase("starting");
     try {
       const res = await fetch("/api/session", {
@@ -253,8 +275,13 @@ export default function InterviewPage() {
         body: JSON.stringify({ profile: ready, profileSignature: ready ? store.getProfileSignature() : null, noResume: failed, interviewerId, questions, retryTopic, mode, relay: new URLSearchParams(window.location.search).get("relay") === "1" }),
       });
       const data = await res.json();
-      // Left the page while the session was being set up: don't open the mic or a voice session.
-      if (unmounted.current) return;
+      interviewIdRef.current = res.ok && typeof data.interviewId === "string" ? data.interviewId : null;
+      // Left the page while the session was being set up: don't open the mic or a voice
+      // session, and give the interview's slot back.
+      if (unmounted.current) {
+        releaseSlot(interviewIdRef.current);
+        return;
+      }
       if (!res.ok && data.code === "resume_stale") {
         store.clearProfile();
         setReupload(true);
@@ -335,7 +362,10 @@ export default function InterviewPage() {
             agentRef.current?.say("goodbye");
           }
         },
-        onError: (msg) => setError(msg),
+        onError: (msg) => {
+          voiceFailed.current = true;
+          setError(msg);
+        },
         onVoiceTime: (ms) => costLedger.addVoiceMs(ms),
         onInterviewerEnded: (reason) => {
           endedByRef.current = { by: "interviewer", reason: wellbeing.current ? "wellbeing" : reason };
@@ -363,6 +393,7 @@ export default function InterviewPage() {
       // False if the page's cleanup stopped the agent while it was starting.
       if (!(await agent.start(data.voice)) || unmounted.current) {
         agent.stop();
+        releaseSlot(interviewIdRef.current);
         return;
       }
       costLedger.startInterview();
@@ -384,6 +415,9 @@ export default function InterviewPage() {
     } catch (err) {
       agentRef.current?.stop();
       agentRef.current = null;
+      // Mic denied or the connection failed: this interview never ran, so it doesn't count.
+      releaseSlot(interviewIdRef.current);
+      interviewIdRef.current = null;
       if (unmounted.current) return;
       const msg =
         err instanceof DOMException && err.name === "NotAllowedError"
