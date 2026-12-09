@@ -1,27 +1,32 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { saveEmail, trackEvent } from "@/lib/limits";
+import { ipQuotee, saveEmail, trackEvent, underDailyCap } from "@/lib/limits";
 
 export const runtime = "nodejs";
 
+// Plenty for a campus behind one address; a loop can't fill Redis.
+const SIGNUPS_PER_NETWORK = 50;
+const SIGNUPS_PER_DAY = 2000;
+const EMAIL = /^[^\s@<>()[\]\\,;:"]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+
 export async function POST(req: NextRequest) {
+  const body = (await req.json().catch(() => null)) as { email?: unknown; source?: unknown; verifiedProfile?: unknown } | null;
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "Bad request." }, { status: 400 });
+  const clean = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (clean.length > 200 || !EMAIL.test(clean)) {
+    return NextResponse.json({ error: "Please enter a valid email." }, { status: 400 });
+  }
+  if (!(await underDailyCap("waitlist", ipQuotee(req), SIGNUPS_PER_NETWORK)) || !(await underDailyCap("waitlist", "all", SIGNUPS_PER_DAY))) {
+    return NextResponse.json({ error: "Too many signups right now. Please try again tomorrow." }, { status: 429 });
+  }
   try {
-    const { email, source, verifiedProfile } = (await req.json()) as {
-      email?: string;
-      source?: string;
-      verifiedProfile?: boolean;
-    };
-    const clean = String(email ?? "").trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean) || clean.length > 200) {
-      return NextResponse.json({ error: "Please enter a valid email." }, { status: 400 });
-    }
     await saveEmail(clean, {
-      source: String(source ?? "unknown").slice(0, 40),
-      verifiedProfile: verifiedProfile ? "yes" : "no",
+      source: String(body.source ?? "unknown").slice(0, 40),
+      verifiedProfile: body.verifiedProfile === true ? "yes" : "no",
     });
     after(() => trackEvent("waitlist_signup"));
     return NextResponse.json({ ok: true });
   } catch (err) {
-    console.error("[waitlist]", err);
+    console.error("[waitlist] couldn't save a signup", err instanceof Error ? err.message : "");
     return NextResponse.json({ error: "Couldn't save that. Please try again." }, { status: 500 });
   }
 }

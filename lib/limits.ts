@@ -203,14 +203,36 @@ export function takeDailyFeedback(who: Quotee): Promise<boolean> {
   return takeDaily("feedback", who);
 }
 
+/**
+ * A daily cap for the free routes (tracking, waitlist, saving), so a loop can't fill
+ * Redis. Unlike the money routes these fail open: true when Redis is off or down.
+ */
+export async function underDailyCap(kind: string, who: Quotee | "all", limit: number): Promise<boolean> {
+  if (!redisEnabled) return true;
+  try {
+    const key = `${kind}:${easternDay()}:${who === "all" ? "all" : who.key}`;
+    return (await incrWithTtl(key, 60 * 60 * 26)) <= limit;
+  } catch (err) {
+    console.error(`[limits] ${kind} cap unavailable, allowing`, err);
+    return true;
+  }
+}
+
+/** The signup log keeps the most recent entries; the `emails` set keeps every address. */
+const EMAIL_LOG_KEPT = 5000;
+
 export async function saveEmail(email: string, meta: Record<string, string>) {
-  const entry = JSON.stringify({ email, ...meta, at: new Date().toISOString() });
   if (!redisEnabled) {
-    console.log("[waitlist]", entry);
+    // Never the address itself: server logs aren't the place for it.
+    console.log("[waitlist] Redis isn't configured, so this signup wasn't saved.");
     return;
   }
-  await redis(["SADD", "emails", email]);
-  await redis(["LPUSH", "email_log", entry]);
+  const entry = JSON.stringify({ email, ...meta, at: new Date().toISOString() });
+  await redisTx([
+    ["SADD", "emails", email],
+    ["LPUSH", "email_log", entry],
+    ["LTRIM", "email_log", 0, EMAIL_LOG_KEPT - 1],
+  ]);
 }
 
 // Anonymous usage counts: one Redis hash per day, `events:YYYY-MM-DD`, with a
