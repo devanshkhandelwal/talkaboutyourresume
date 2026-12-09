@@ -4,7 +4,7 @@ import { buildInterviewerPrompt, isInterviewMode, newNonce } from "@/lib/prompts
 import { buildAgentSettings } from "@/lib/agentSettings";
 import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { screenQuestion } from "@/lib/screen";
-import { clientIp, envInt, takeDailyInterview, trackEvent } from "@/lib/limits";
+import { busyResponse, clientIp, envInt, takeDailyInterview, trackEvent } from "@/lib/limits";
 import { createVoiceSession, relayAvailable } from "@/lib/voice/sessions";
 import { directTokenTtl, grantDeepgramToken } from "@/lib/voice/token";
 import type { ResumeProfile } from "@/lib/types";
@@ -77,7 +77,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unknown interviewer." }, { status: 400 });
   }
 
-  const allowed = await takeDailyInterview(clientIp(req)).catch(() => true);
+  // Fails closed: a Redis error or timeout is "busy", not "no limit".
+  let allowed: boolean;
+  try {
+    allowed = await takeDailyInterview(clientIp(req));
+  } catch (err) {
+    return busyResponse("session", err);
+  }
   if (!allowed) {
     return NextResponse.json(
       { error: "You've hit today's limit for free practice interviews. Come back tomorrow!" },

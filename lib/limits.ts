@@ -1,7 +1,8 @@
-import type { NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 
-// Optional Upstash Redis over its REST API (no SDK needed).
-// Without it, limits are skipped and emails are only logged.
+// Upstash Redis over its REST API (no SDK needed). Optional in development:
+// without it, limits are skipped and emails are only logged. Required in
+// production, where the routes that cost money refuse to run without it.
 // Upstash's own names, or the KV_REST_API_* names Vercel's Upstash integration
 // adds, which carry whatever prefix was picked when connecting (e.g. STORAGE_).
 function upstashEnv(part: "URL" | "TOKEN"): string | undefined {
@@ -14,6 +15,26 @@ const URL_ = upstashEnv("URL");
 const TOKEN = upstashEnv("TOKEN");
 
 export const redisEnabled = Boolean(URL_ && TOKEN);
+
+/**
+ * Production without Redis would mean no limits and no budget at all, so the
+ * routes that cost money (session, resume, feedback) answer 503 instead.
+ * Development (`next dev`) still runs without it.
+ */
+const redisRequired = process.env.NODE_ENV === "production";
+if (redisRequired && !redisEnabled) console.error("[limits] Upstash Redis isn't configured: interviews, resume reads and feedback are switched off.");
+
+/** Thrown when a limit can't be checked. The money routes treat it as "busy", never as "no limit". */
+export class LimitsUnavailable extends Error {}
+
+/** The answer when limits can't be checked: fail closed, and ask the browser to retry later. */
+export function busyResponse(where: string, err: unknown) {
+  console.error(`[${where}] limits unavailable, refusing`, err);
+  return NextResponse.json(
+    { error: "We're busy right now. Please try again in a minute." },
+    { status: 503, headers: { "Retry-After": "60" } },
+  );
+}
 
 /** A slow Redis must not hold a request open: give up and let the caller decide. */
 const REDIS_TIMEOUT_MS = 1500;
@@ -94,9 +115,15 @@ export async function incrWithTtl(key: string, ttlSeconds: number): Promise<numb
   return Number(count);
 }
 
-/** Counts one use of `kind` by this IP today; true while it's within `limit`. */
+/**
+ * Counts one use of `kind` by this IP today; true while it's within `limit`.
+ * Throws if Redis is down, slow, or (in production) not configured.
+ */
 async function takeDaily(kind: string, ip: string, limit: number): Promise<boolean> {
-  if (!redisEnabled) return true;
+  if (!redisEnabled) {
+    if (redisRequired) throw new LimitsUnavailable("Upstash Redis isn't configured");
+    return true;
+  }
   const key = `${kind}:${easternDay()}:${ip}`;
   return (await incrWithTtl(key, 60 * 60 * 26)) <= limit;
 }

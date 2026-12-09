@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { clientIp, takeDailyResumeRead, trackEvent, trackUpload, type UploadOutcome } from "@/lib/limits";
+import { busyResponse, clientIp, takeDailyResumeRead, trackEvent, trackUpload, type UploadOutcome } from "@/lib/limits";
 import { signProfile, signingReady } from "@/lib/profile";
 import { readResume } from "@/lib/resumeReader";
 import type { ClaudeUsage, ResumeProfile } from "@/lib/types";
@@ -33,8 +33,14 @@ export async function POST(req: NextRequest) {
     console.error("[resume] PROFILE_SIGNING_SECRET isn't set");
     return NextResponse.json({ error: "Resume reading isn't available right now." }, { status: 503 });
   }
-  // Fails open if Redis is down, like the interview limit: a beta shouldn't go dark over it.
-  if (!(await takeDailyResumeRead(clientIp(req)).catch(() => true))) {
+  // Fails closed, like the interview limit: a Redis error or timeout is "busy", not "no limit".
+  let allowed: boolean;
+  try {
+    allowed = await takeDailyResumeRead(clientIp(req));
+  } catch (err) {
+    return busyResponse("resume", err);
+  }
+  if (!allowed) {
     return NextResponse.json({ error: "You've read a lot of resumes today. Try again tomorrow." }, { status: 429 });
   }
   let file: File | null = null;
