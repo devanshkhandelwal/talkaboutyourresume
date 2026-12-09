@@ -174,6 +174,7 @@ app/
   profile/page.tsx        Saved interviews and progress (signed in)
   stats/page.tsx          Private usage funnel (STATS_KEY)
   privacy/page.tsx        Plain-language privacy
+  terms/page.tsx          Terms of use: 18+, practice only, recording consent, acceptable use
   api/resume              PDF/DOCX → text → Claude → topics, claim ids, usage
   api/session             Limits, Deepgram token, interviewer prompt and voice settings
   api/feedback            Transcript (+ planned answers) → Claude → verdict per answer, best moment, planned vs said
