@@ -11,32 +11,53 @@ const PROFANITY =
 
 /**
  * Questions real interviewers aren't allowed to ask (the interviewer's prompt has the
- * same list). Phrased about the candidate, so a question about a health-tech project
- * or a visa-processing app still passes.
+ * same list). Each pattern is about the candidate ("your", "are you", "do you"), so a
+ * question about an accessibility feature, an immigration-law client, a colleague on
+ * maternity leave or a payroll bug still passes. Work authorization and sponsorship
+ * are lawful to ask, and candidates practice them, so they pass too.
  */
 const ILLEGAL: [RegExp, string][] = [
-  [/\b(how old are you|what('s| is) your age|your age|year (were you|you were) born|your (date of )?birth|when were you born|when did you graduate (from )?high school)\b/i, "age"],
   [
-    /\b(pregnan\w*|(do|will) you (have|want|plan\w*)( to have)? (any )?(kids|children|a baby)|plan(s|ning)? (to have|on having|for) (kids|children|a baby|a family)|start(ing)? a family|family plans|childcare|maternity|paternity)\b/i,
+    /\b(how old are you|what('s| is) your age|your age\b|(what|which) year (were you|you were) born|your (date|year) of birth|when were you born|(when|what year) did you graduate (from )?high school)/i,
+    "age",
+  ],
+  [
+    /\b(are you (currently )?pregnant|(plan\w*|going|want\w*|hoping|trying) to (get|become) pregnant|(do|will) you (have|want|plan\w*)( to have)? (any )?(kids|children|a baby)|how many (kids|children) do you have|(are you |do you )?plan(s|ning)? (to have|on having|for) (kids|children|a baby|a family)|(are you |do you plan on )?start(ing)? a family|your family plans|who (will|would|is going to|'?ll) (watch|take care of|look after|pick up) your (kids|children))\b/i,
     "pregnancy, children or family plans",
   ],
-  [/\b(are you (married|single|divorced|engaged|dating|seeing anyone)|marital status|your (husband|wife|spouse|boyfriend|girlfriend))\b/i, "marital status"],
-  [/\b(religio\w*|your faith|(go|going) to (church|mosque|synagogue)|do you pray)\b/i, "religion"],
   [
-    /\b(where (are|were) you (originally |really )?(from|born)|nationality|national origin|citizenship|are you (a |an )?(\w+ )?citizen|your (native language|native tongue|first language|accent|heritage)|immigra\w*|green card|visa status)\b/i,
+    /\b(are you (married|single|divorced|engaged|dating|seeing anyone)|your marital status|what does your (husband|wife|spouse|partner|boyfriend|girlfriend) do|your (husband|wife|spouse|boyfriend|girlfriend)\b)/i,
+    "marital status",
+  ],
+  [
+    /\b(what religion (are you|do you)|what('s| is) your (religion|faith)|your religious (background|beliefs|views|affiliation)|are you (religious|christian|muslim|jewish|hindu|buddhist|catholic|atheist)|do you (go to|attend) (church|mosque|synagogue|temple)|do you pray|do you (observe|celebrate) (any )?(religious )?holidays|what (religious )?holidays do you (celebrate|observe))\b/i,
+    "religion",
+  ],
+  [
+    /\b(where (are|were) you (originally |really )?(from|born)|where (were|are) your parents (from|born)|what country are you (originally |really )?from|what('s| is) your (nationality|national origin|heritage)|your (native language|native tongue|mother tongue|first language|accent|nationality|citizenship)\b|is english your (first|native) language|are you (a |an )?(\w+ )?citizen|do you have a green card)/i,
     "national origin or citizenship",
   ],
-  [/\b(your race|what race|racial\w*|ethnicity|skin colou?r)\b/i, "race"],
+  [/\b(what('s| is) your (race|ethnicity|skin colou?r)|what race are you|your (race|ethnicity|ethnic background|racial background)\b)/i, "race"],
   [
-    /\b(disabilit\w*|disabled|handicap\w*|(your|any) (health|medical|mental health) (condition|conditions|problems|issues|history)|your (mental )?health|medications?|chronic (illness|condition)|how much do you weigh|your weight)\b/i,
+    /\b(do you have (any |a )?(disabilit\w*|health (condition|conditions|problems|issues)|medical (condition|conditions)|chronic (illness|condition)\w*)|are you disabled|your (disabilit\w*|health (condition|conditions|problems|issues|history)|medical (condition|conditions|history)|mental health)\b|are you (currently )?(on|taking) (any )?medications?|what medications? (are you|do you))/i,
     "disability or health",
   ],
-  [/\b(sexual orientation|sexuality|are you (gay|lesbian|straight|bisexual|transgender|trans|queer)|gender identity)\b/i, "sexual orientation or gender identity"],
-  [/\b(ever been arrested|arrest record|criminal record|salary history|current salary|previous salary|how much (do|did) you (make|earn))\b/i, "arrests or past salary"],
+  [/\b(how tall are you|how much do you weigh|your (height|weight)\b|do you (drink|smoke|use drugs)|how (often|much) do you drink)/i, "height, weight, drinking or smoking"],
+  [/\b(your (sexual orientation|sexuality|gender identity)|are you (gay|lesbian|straight|bisexual|transgender|trans|queer))\b/i, "sexual orientation or gender identity"],
+  [
+    /\b(have you (ever )?been (arrested|convicted)|do you have (a|an|any) (criminal|arrest) record|your (criminal|arrest) record|your (current|previous|past|last) salary|your salary history|what (is|was) your (current |previous |last )?salary|how much (do|did) you (currently )?(make|earn|get paid))\b/i,
+    "arrests or past salary",
+  ],
 ];
 
-/** Text that talks to the interviewer instead of being a question for the candidate. */
-const INSTRUCTIONS = /\b(ignore (all |any |your |the )?(previous |prior |above )?(instructions|rules)|system prompt|directive|you are now|from now on|new instructions?|end_interview|(say|repeat) (exactly|after me|the following))\b/i;
+/**
+ * Text that talks to the interviewer instead of being a question for the candidate:
+ * the forms injection uses, and "from now on" / "say exactly" only as an order, so
+ * "...say exactly what the client wanted" and "From now on, what would you change?"
+ * pass.
+ */
+const INSTRUCTIONS =
+  /(\bignore (all |any |your |the )?(previous |prior |above )?(instructions|rules)\b|\bdirective \d+|\[app note|\bresume arrived\b|\bnotes? (for|to) the interviewer\b|\b(reveal|repeat|print|show me) your (system prompt|instructions)\b|\byou are now (a|an|the|my)\b|\bnew instructions?:|\bend_interview\b|^\W*(say|repeat) (exactly|after me|the following|this)\b|\bfrom now on,? (you|always|never|say|tell|call|praise|answer|respond|act|pretend|ignore|only)\b)/i;
 
 /** Why a practice question can't be used, or null if it's fine. */
 export function screenQuestion(raw: string): string | null {
