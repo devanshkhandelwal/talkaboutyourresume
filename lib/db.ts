@@ -139,6 +139,13 @@ export async function deleteInterviews(userId: string): Promise<number> {
   return rows.length;
 }
 
+/** Every user id with at least one saved interview, for the daily cleanup. */
+export async function listUserIds(): Promise<string[]> {
+  const q = await db();
+  const rows = await q`SELECT DISTINCT user_id FROM interviews`;
+  return rows.map((r) => String(r.user_id));
+}
+
 /** Deletes one of a user's interviews. Someone else's id matches nothing. Returns true if it was there. */
 export async function deleteInterview(userId: string, id: string): Promise<boolean> {
   const q = await db();

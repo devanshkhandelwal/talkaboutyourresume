@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse, after } from "next/server";
+import { auth } from "@clerk/nextjs/server";
 import { ipQuotee, saveEmail, trackEvent, underDailyCap } from "@/lib/limits";
+import { linkWaitlistEmail } from "@/lib/waitlist";
+import { authEnabled } from "@/lib/authConfig";
 
 export const runtime = "nodejs";
 
@@ -24,6 +27,9 @@ export async function POST(req: NextRequest) {
       verifiedProfile: body.verifiedProfile === true ? "yes" : "no",
     });
     after(() => trackEvent("waitlist_signup"));
+    // Signed in: remember the email belongs to this account, so deleting the account removes it.
+    const userId = authEnabled ? await auth().then((a) => a.userId, () => null) : null;
+    if (userId) after(() => linkWaitlistEmail(userId, clean).catch((err) => console.error("[waitlist] link", err)));
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("[waitlist] couldn't save a signup", err instanceof Error ? err.message : "");

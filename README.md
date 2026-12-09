@@ -141,9 +141,9 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 | `REQUIRE_SIGNIN`, `ALLOWED_EMAIL_DOMAINS` | No | Interviews and feedback only for accounts (at these email domains) |
 | `DAILY_BUDGET_USD`, `INTERVIEW_COST_ESTIMATE_USD` | No | Daily spending cap for the whole app (75) and the estimate each interview reserves (1.25) |
 | `ALERT_WEBHOOK_URL` | No | Slack/Discord webhook for budget and voice usage alerts |
-| `CRON_SECRET` | Production | Lets Vercel's scheduler run the voice usage watch every 15 minutes |
+| `CRON_SECRET` | Production | Lets Vercel's scheduler run the voice usage watch every 15 minutes and the daily cleanup (`/api/cron/cleanup`: saved interviews of deleted accounts, waitlist emails over 12 months old) |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | No | Google sign-in and profiles (added by the Clerk integration) |
-| `CLERK_WEBHOOK_SIGNING_SECRET` | No | Deletes saved interviews when an account is deleted |
+| `CLERK_WEBHOOK_SIGNING_SECRET` | No | Deletes saved interviews (and a known waitlist email) when an account is deleted |
 | `DATABASE_URL` | No | Saved interviews (added by the Neon integration) |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | On Vercel | Limits, budget, usage counts, waitlist, and the voice relay. Vercel deployments (Production and Preview) only run interviews through the relay, which needs Redis; without it they refuse interviews, resume reads and feedback (503). Locally (`next dev` or `next start`) it's optional and nothing is limited. The Vercel integration's `*_KV_REST_API_URL` / `_TOKEN` names also work |
 | `VOICE_RELAY` | No | Locally: `1` sends every interview through the voice relay (needs Redis and `vercel dev`), `0` never. Ignored on Vercel, which always uses the relay |
@@ -157,7 +157,7 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 1. Import the repo in Vercel. The framework is detected automatically.
 2. Add `ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY` and `PROFILE_SIGNING_SECRET`.
 3. From the Vercel Marketplace, connect **Upstash for Redis**, **Neon** and **Clerk** to the project. Each adds its own environment variables. Or from the CLI: `vercel integration add neon` and `vercel integration add clerk`. Make sure the Upstash variables are set for both Production and Preview: interviews on either need them.
-4. In Clerk: turn on Google, and add a webhook to `https://<your domain>/api/clerk-webhook` for `user.created` and `user.deleted`; put its signing secret in `CLERK_WEBHOOK_SIGNING_SECRET`.
+4. In Clerk: turn on Google, and add a webhook to `https://<your domain>/api/clerk-webhook` for `user.created` and `user.deleted`; put its signing secret in `CLERK_WEBHOOK_SIGNING_SECRET`. Without it, deleting an account leaves its saved interviews until the daily cleanup.
 5. Set `ADMIN_USER_IDS` (or `STATS_KEY`), `IP_HASH_SECRET`, `CRON_SECRET` and `ALERT_WEBHOOK_URL`, and turn on Web Analytics in the project's Analytics tab.
 6. Before sharing publicly, set spending limits in the Deepgram and Anthropic consoles.
 
