@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { quoteeFor } from "@/lib/quota";
+import { quoteeFor, signInRefusal } from "@/lib/quota";
 import { capacityResponse, recordClaudeSpend, underBudget } from "@/lib/budget";
 import { busyResponse, takeDailyResumeRead, trackEvent, trackUpload, type UploadOutcome } from "@/lib/limits";
 import { signProfile, signingReady } from "@/lib/profile";
@@ -18,6 +18,10 @@ export async function POST(req: NextRequest) {
   if (Number(req.headers.get("content-length") ?? 0) > MAX_REQUEST_BYTES) {
     return NextResponse.json({ error: "That file is over 4 MB." }, { status: 413 });
   }
+  // Same sign-in rule as interviews (REQUIRE_SIGNIN, ALLOWED_EMAIL_DOMAINS), before any file work.
+  const { who, userId } = await quoteeFor(req);
+  const refusal = await signInRefusal(userId, "read your resume");
+  if (refusal) return refusal;
   // Without the signing secret in production, /api/session would refuse the profile:
   // say so before paying to read the resume.
   if (!signingReady()) {
@@ -71,7 +75,7 @@ export async function POST(req: NextRequest) {
     // A read only counts once the file turned out to be readable.
     let allowed: boolean;
     try {
-      allowed = await takeDailyResumeRead((await quoteeFor(req)).who);
+      allowed = await takeDailyResumeRead(who);
     } catch (err) {
       return busyResponse("resume", err);
     }

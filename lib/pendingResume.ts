@@ -9,7 +9,7 @@ import type { ClaudeUsage, ResumeProfile } from "./types";
 export type PendingState =
   | { status: "idle" }
   | { status: "reading"; fileName: string }
-  | { status: "error"; fileName: string; message: string };
+  | { status: "error"; fileName: string; message: string; signIn?: boolean };
 
 export const IDLE: PendingState = { status: "idle" };
 let state: PendingState = IDLE;
@@ -48,7 +48,12 @@ export const pendingResume = {
       },
       (err: unknown) => {
         if (mine !== generation) return;
-        set({ status: "error", fileName: file.name, message: err instanceof Error ? err.message : "Upload failed. Please try again." });
+        set({
+          status: "error",
+          fileName: file.name,
+          message: err instanceof Error ? err.message : "Upload failed. Please try again.",
+          signIn: (err as { signIn?: unknown } | null)?.signIn === true,
+        });
       },
     );
   },
