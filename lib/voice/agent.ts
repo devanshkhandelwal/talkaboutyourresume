@@ -6,7 +6,7 @@ import { readLevel } from "./level";
 import { AGENT_URL, type EndReason } from "@/lib/agentSettings";
 import type { Steer } from "@/lib/interviewControl";
 import { APP_LINES, appNote, promptAdditionText, thinkPrompt, type AppLineId, type PromptAddition } from "@/lib/prompts";
-import { CRISIS_LINE } from "@/lib/crisis";
+import { CRISIS_LINE, CRISIS_NEXT_SCREEN_LINE } from "@/lib/crisis";
 
 export type AgentStatus =
   | "connecting"
@@ -129,6 +129,8 @@ export class InterviewAgent {
   /** The wellbeing exit: off, waiting to say CRISIS_LINE, sent, or said (ends once it has played). */
   private wellbeing: "off" | "waiting" | "sent" | "said" = "off";
   private wellbeingTimers: ReturnType<typeof setTimeout>[] = [];
+  /** What the wellbeing exit says: CRISIS_LINE, or a short line if the interviewer already gave the resources. */
+  private wellbeingLine = CRISIS_LINE;
 
   constructor(private events: AgentEvents) {}
 
@@ -420,7 +422,7 @@ export class InterviewAgent {
           if (this.conn?.kind === "relay") this.sendJson({ type: "RelaySteer", steer: null });
           else this.sendThink(null);
         }
-        if (msg.role === "assistant" && msg.content === CRISIS_LINE && this.wellbeing === "sent") this.wellbeing = "said";
+        if (msg.role === "assistant" && msg.content === this.wellbeingLine && this.wellbeing === "sent") this.wellbeing = "said";
         if (msg.role && msg.content) {
           const line: TranscriptLine = { role: msg.role, content: msg.content };
           this.history.push({ role: msg.role, content: msg.content });
@@ -734,8 +736,11 @@ export class InterviewAgent {
    * call is later cancelled: nothing else the app would say is said (close, move-on,
    * silence lines), the candidate's mic stops reaching the interviewer, the app says
    * CRISIS_LINE, and the call ends with "wellbeing" once it has played.
+   * `resourcesGiven`: the interviewer already gave crisis resources (isCrisisReply), so
+   * a short line pointing to the next screen is said instead, if it's not too late.
    */
-  wellbeingExit() {
+  wellbeingExit(resourcesGiven = false) {
+    if (resourcesGiven && (this.wellbeing === "off" || this.wellbeing === "waiting")) this.wellbeingLine = CRISIS_NEXT_SCREEN_LINE;
     if (this.wellbeing !== "off" || this.ended) return;
     this.wellbeing = "waiting";
     this.pendingClose = this.lastClose = null;
@@ -748,11 +753,16 @@ export class InterviewAgent {
     this.sayWellbeing();
   }
 
-  /** Says CRISIS_LINE unless the interviewer is still talking (AgentAudioDone tries again). */
+  /** Says the wellbeing line unless the interviewer is still talking (AgentAudioDone tries again). */
   private sayWellbeing() {
     if (this.wellbeing !== "waiting" || this.ended || this.agentSpeaking) return;
     this.wellbeing = "sent";
-    this.sendJson({ type: "InjectAgentMessage", message: CRISIS_LINE });
+    this.sendWellbeingLine(this.wellbeingLine);
+  }
+
+  /** The one place the wellbeing line goes out, so how it's sent can change on its own. */
+  private sendWellbeingLine(line: string) {
+    this.sendJson({ type: "InjectAgentMessage", message: line });
   }
 
   private endWellbeing() {

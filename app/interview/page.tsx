@@ -303,7 +303,7 @@ export default function InterviewPage() {
           // own crisis reply stops it too, before its end_interview arrives (or is cancelled):
           // its "take care" isn't a goodbye, and no move-on line follows it.
           const level = line.role === "user" ? crisisLevel(line.content) : isCrisisReply(line.content) ? "high" : null;
-          if (level === "high") agentRef.current?.wellbeingExit();
+          if (level === "high") agentRef.current?.wellbeingExit(line.role === "assistant");
           else if (level === "check") checkIn.current = true;
           if (wellbeing.current) return;
           // A silence nudge isn't a reply: keep it out of the controller and the close.

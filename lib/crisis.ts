@@ -133,6 +133,12 @@ export const CRISIS_LINE =
   "I'm going to stop the interview here, because something you said matters more than any practice. I'm an AI practice tool, and you deserve support from a real person. In the US, you can call or text nine-eight-eight, any time, day or night. Outside the US, call your local emergency number, or find a helpline near you at find a helpline dot com. If you're in danger right now, please call emergency services. You'll see all of this on the next screen too.";
 
 /**
+ * Said instead of CRISIS_LINE when the interviewer already gave crisis resources
+ * itself (isCrisisReply), so the candidate doesn't hear two resource messages.
+ */
+export const CRISIS_NEXT_SCREEN_LINE = "You'll find those numbers on the next screen, along with help outside the US. Please reach out to someone today.";
+
+/**
  * True when an interviewer reply tells the candidate to call, text or reach out to
  * 988 or a crisis line: the interview is over then even if its end_interview call is
  * cancelled or never comes, and its "take care" isn't a goodbye. Asking about the
