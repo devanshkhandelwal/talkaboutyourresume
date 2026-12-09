@@ -116,6 +116,8 @@ export default function FeedbackPage() {
   const [practiced, setPracticed] = useState<string[]>([]);
   const [cost, setCost] = useState<CostLedger | null>(null);
   const [resume, setResume] = useState<{ text: string; topics: ResumeTopic[] } | null>(null);
+  /** The report request failed (as opposed to the waitlist form), so offer to try again. */
+  const [feedbackFailed, setFeedbackFailed] = useState(false);
 
   useEffect(() => {
     const s = store.getSession();
@@ -139,6 +141,13 @@ export default function FeedbackPage() {
     }
     const userTurns = s?.transcript.filter((l) => l.role === "user").length ?? 0;
     if (!s || userTurns < 2 || conduct) return;
+    requestFeedback(s);
+  }, []);
+
+  /** Asks for the report. A failure shows the error with a "Try again" button (failed tries aren't counted). */
+  function requestFeedback(s: InterviewSession) {
+    setError(null);
+    setFeedbackFailed(false);
     fetch("/api/feedback", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -163,8 +172,11 @@ export default function FeedbackPage() {
         store.setReport(report);
         setReport(report);
       })
-      .catch((e) => setError(e instanceof Error ? e.message : "Couldn't generate feedback."));
-  }, []);
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : "Couldn't generate feedback.");
+        setFeedbackFailed(true);
+      });
+  }
 
   async function saveEmail(e: React.FormEvent) {
     e.preventDefault();
@@ -328,6 +340,11 @@ export default function FeedbackPage() {
           <p className="error" role="alert" style={{ marginTop: 24 }}>
             {error}
           </p>
+        )}
+        {feedbackFailed && !report && session && (
+          <button type="button" className="btn btn-dark btn-sm" style={{ marginTop: 12 }} onClick={() => requestFeedback(session)}>
+            Try again
+          </button>
         )}
 
         {report && !noReport && (

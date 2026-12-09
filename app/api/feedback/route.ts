@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { askJson, MODELS } from "@/lib/claude";
-import { busyResponse, incrWithTtl, limitsOn, takeDailyFeedback, trackEvent } from "@/lib/limits";
+import { busyResponse, giveBackDaily, incrWithTtl, limitsOn, takeDailyFeedback, trackEvent } from "@/lib/limits";
 import { quoteeFor, signInRefusal } from "@/lib/quota";
 import { capacityResponse, recordClaudeSpend, underBudget } from "@/lib/budget";
 import { getInterview, isInterviewId } from "@/lib/interviewRecord";
@@ -110,7 +110,7 @@ const MAX_BODY_BYTES = 60_000;
 const MAX_TRANSCRIPT_CHARS = 40_000;
 const MAX_LINES = 200;
 const MAX_LINE_CHARS = 2000;
-/** One report per interview, plus one retry if it failed. */
+/** Reports per interview: one, plus one more (a reload, or a second look). Failures don't count. */
 const FEEDBACK_PER_INTERVIEW = 2;
 
 /** The transcript's last lines that fit MAX_TRANSCRIPT_CHARS, or null if it isn't a transcript. */
@@ -167,26 +167,39 @@ export async function POST(req: NextRequest) {
   const plans = cleanPlans(body.plans);
   const topicList = cleanTopics(body.profile);
 
-  // Only for an interview /api/session started (lib/interviewRecord.ts), and once
-  // (plus a retry) per interview. Without Redis (local development) nothing is checked.
+  // Only for an interview /api/session started (lib/interviewRecord.ts), and at most
+  // FEEDBACK_PER_INTERVIEW reports for it. A try is held while the report is being
+  // written (so two at once can't both pass) and handed back on any failure, so an
+  // error never uses one up. Without Redis (local development) nothing is checked.
   // All of it fails closed, like the interview limit: a Redis error or timeout is
   // "busy", not "no limit". Counted only once the request is valid.
+  const triesKey = isInterviewId(body.interviewId) ? `interview:${body.interviewId}:feedback` : null;
+  let holdingTry = false;
+  const returnTry = async () => {
+    if (!holdingTry || !triesKey) return;
+    holdingTry = false;
+    await giveBackDaily(triesKey).catch((err) => console.error("[feedback] couldn't hand the try back", err));
+  };
   let allowed: boolean;
   try {
     if (!(await underBudget())) return capacityResponse();
     if (limitsOn()) {
-      if (!isInterviewId(body.interviewId) || !(await getInterview(body.interviewId))) {
+      if (!triesKey || !(await getInterview(body.interviewId as string))) {
         return NextResponse.json({ error: "We couldn't find this interview, so we can't review it. Start a new one?" }, { status: 400 });
       }
-      if ((await incrWithTtl(`interview:${body.interviewId}:feedback`, 60 * 60 * 26)) > FEEDBACK_PER_INTERVIEW) {
+      holdingTry = true;
+      if ((await incrWithTtl(triesKey, 60 * 60 * 26)) > FEEDBACK_PER_INTERVIEW) {
+        await returnTry();
         return NextResponse.json({ error: "This interview already has its feedback." }, { status: 429 });
       }
     }
     allowed = await takeDailyFeedback(who);
   } catch (err) {
+    await returnTry();
     return busyResponse("feedback", err);
   }
   if (!allowed) {
+    await returnTry();
     return NextResponse.json({ error: "That's a lot of feedback for one day. Try again tomorrow." }, { status: 429 });
   }
 
@@ -252,6 +265,7 @@ export async function POST(req: NextRequest) {
     } satisfies FeedbackReport & { usage: ClaudeUsage });
   } catch (err) {
     console.error("[feedback]", err);
+    await returnTry();
     after(() => trackEvent("feedback_failed"));
     return NextResponse.json({ error: "Couldn't generate feedback. Please try again." }, { status: 500 });
   }
