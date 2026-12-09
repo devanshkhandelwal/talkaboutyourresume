@@ -348,7 +348,7 @@ export function moveOnLine(action: Action): MoveOnLineId | null {
  * rebuilds the Action and words the directive itself (actionFromSpec, directiveFor).
  */
 export type SteerSpec = {
-  action: "practice" | "topic" | "revisit" | "any";
+  action: "practice" | "topic" | "revisit" | "any" | "checkIn";
   /** Practice question or resume topic index; for a revisit, the topic it's about, if any. */
   index?: number;
   /** For a revisit: what stayed vague, from gradeAnswer's fixed list. */

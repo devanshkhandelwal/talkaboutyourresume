@@ -10,7 +10,7 @@ import { costLedger } from "@/lib/cost";
 import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
 import { DEFAULT_POLICY, InterviewController, RETRY_POLICY, topicsOf } from "@/lib/interviewControl";
-import { isCrisis, isCrisisReply } from "@/lib/crisis";
+import { CHECK_IN_DIRECTIVE, crisisLevel, isCrisisReply } from "@/lib/crisis";
 import { CLOSING_LINE, GOODBYE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
 import { store } from "@/lib/store";
@@ -66,6 +66,8 @@ export default function InterviewPage() {
   const saidGoodbye = useRef(false);
   /** The candidate may be in crisis: the app is saying CRISIS_LINE and ending (lib/crisis.ts). */
   const wellbeing = useRef(false);
+  /** The candidate said something that may or may not be a crisis: check in on their next turn. */
+  const checkIn = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const camStream = useRef<MediaStream | null>(null);
   const micCheckRef = useRef<MicCheck | null>(null);
@@ -277,7 +279,14 @@ export default function InterviewPage() {
       const agent = new InterviewAgent({
         onStatus: setStatus,
         onTurnStart: () => {
-          if (wrapping.current || wellbeing.current || !controller) return;
+          if (wellbeing.current) return;
+          // Too late for the reply already underway when it was said, so the next one checks in.
+          if (checkIn.current) {
+            checkIn.current = false;
+            agentRef.current?.steer({ directive: CHECK_IN_DIRECTIVE, spec: { action: "checkIn", n: 0 } });
+            return;
+          }
+          if (wrapping.current || !controller) return;
           const steer = controller.beforeAnswer();
           if (steer) agentRef.current?.steer(steer);
           // A retry that's done (follow-ups spent, or they got flustered): close instead of digging on.
@@ -289,10 +298,13 @@ export default function InterviewPage() {
         onLine: (line) => {
           linesRef.current = [...linesRef.current, line];
           setLines(linesRef.current);
-          // Checked in code on every line, not left to the model (see lib/crisis.ts). The
-          // interviewer's own crisis reply counts too, before its end_interview arrives (or
-          // is cancelled): its "take care" isn't a goodbye, and no move-on line follows it.
-          if (line.role === "user" ? isCrisis(line.content) : isCrisisReply(line.content)) agentRef.current?.wellbeingExit();
+          // Checked in code on every line, not left to the model (see lib/crisis.ts): a clear
+          // statement stops the interview, ambiguous wording gets a check-in. The interviewer's
+          // own crisis reply stops it too, before its end_interview arrives (or is cancelled):
+          // its "take care" isn't a goodbye, and no move-on line follows it.
+          const level = line.role === "user" ? crisisLevel(line.content) : isCrisisReply(line.content) ? "high" : null;
+          if (level === "high") agentRef.current?.wellbeingExit();
+          else if (level === "check") checkIn.current = true;
           if (wellbeing.current) return;
           // A silence nudge isn't a reply: keep it out of the controller and the close.
           if (line.role === "assistant" && silenceLines.has(line.content)) return;
