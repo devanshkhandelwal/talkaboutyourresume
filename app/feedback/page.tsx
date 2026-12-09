@@ -23,7 +23,7 @@ import { StatsForNerds } from "@/components/StatsForNerds";
 import { computeNerdStats } from "@/lib/nerdStats";
 import { analyzeFillers } from "@/lib/fillers";
 import { costBreakdown, costLedger, type CostLedger } from "@/lib/cost";
-import type { ClaudeUsage, FeedbackReport, InterviewSession, ResumeTopic } from "@/lib/types";
+import type { ClaudeUsage, FeedbackReport, InterviewSession, ResumeTopic, TranscriptLine } from "@/lib/types";
 
 // Verdict chips: green, yellow, red, matching the resume heatmap.
 const CHIP = { strong: "chip-good", needs_detail: "chip-detail", vague: "chip-vague" } as const;
@@ -74,6 +74,19 @@ function RetryIcon() {
       <path d="M21 4v5h-5" />
     </svg>
   );
+}
+
+/** What /api/feedback reads: the last lines that fit its 40,000-character cap, text only. */
+function transcriptForFeedback(lines: TranscriptLine[]): TranscriptLine[] {
+  const out: TranscriptLine[] = [];
+  let chars = 0;
+  for (const l of lines.slice(-200).reverse()) {
+    const content = l.content.slice(0, 2000);
+    if (chars + content.length > 40_000) break;
+    chars += content.length;
+    out.push({ role: l.role, content });
+  }
+  return out.reverse();
 }
 
 function duration(s: InterviewSession) {
@@ -130,8 +143,10 @@ export default function FeedbackPage() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        transcript: s.transcript,
-        profile: store.getProfile(),
+        // The server only reviews interviews it started, within its size caps.
+        interviewId: s.interviewId,
+        transcript: transcriptForFeedback(s.transcript),
+        profile: { topics: (store.getProfile()?.topics ?? []).map((t) => ({ id: t.id, title: t.title, claim: t.claim })) },
         // Planned answers from setup, for the planned-vs-said comparison (not for 2-minute retries).
         plans:
           s.retryTopic || store.getSetup()?.mode === "resume"
@@ -140,7 +155,7 @@ export default function FeedbackPage() {
       }),
     })
       .then(async (res) => {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Couldn't generate feedback.");
         const { usage, ...report } = data as FeedbackReport & { usage?: ClaudeUsage };
         costLedger.addClaude("feedback", usage);
