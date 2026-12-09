@@ -1,7 +1,7 @@
 import { auth, currentUser } from "@clerk/nextjs/server";
 import { NextResponse, type NextRequest } from "next/server";
 import { authEnabled } from "./authConfig";
-import { accountQuotee, busyResponse, ipQuotee, type Quotee } from "./limits";
+import { accountQuotee, busyResponse, ipQuotee, redis, redisEnabled, type Quotee } from "./limits";
 
 // Who a request's daily limits belong to, and whether it may run at all.
 // Signed in: the account, so a campus NAT doesn't lump every student together.
@@ -38,6 +38,26 @@ export function emailAllowed(email: string, domains = allowedDomains): boolean {
 }
 
 /**
+ * Whether the user's verified primary email is at an allowed domain. Clerk's session
+ * token doesn't carry the email, so this asks Clerk's API (currentUser) and keeps the
+ * answer in Redis for a few minutes rather than calling it on every request: a yes
+ * for 5 minutes, a no for 1 (so a newly verified email starts working soon). Keyed
+ * by the domain list too, so changing ALLOWED_EMAIL_DOMAINS takes effect at once.
+ * Throws if Clerk can't say.
+ */
+async function emailVerdict(userId: string): Promise<boolean> {
+  const key = `email-ok:${allowedDomains.join(",")}:${userId}`;
+  if (redisEnabled) {
+    const cached = await redis(["GET", key]).catch(() => null);
+    if (cached === "1" || cached === "0") return cached === "1";
+  }
+  const primary = (await currentUser())?.primaryEmailAddress;
+  const ok = primary?.verification?.status === "verified" && emailAllowed(primary.emailAddress);
+  if (redisEnabled) await redis(["SET", key, ok ? "1" : "0", "EX", ok ? 300 : 60]).catch(() => {});
+  return ok;
+}
+
+/**
  * With REQUIRE_SIGNIN=1, the refusal for a request that may not run (401 signed
  * out, 403 an email outside ALLOWED_EMAIL_DOMAINS), or null if it may. `signIn: true`
  * tells the browser to offer sign-in. `doing` finishes "Sign in to ...".
@@ -50,14 +70,13 @@ export async function signInRefusal(userId: string | null, doing: string): Promi
   }
   if (!userId) return NextResponse.json({ error: `Sign in to ${doing}.`, signIn: true }, { status: 401 });
   if (allowedDomains.length === 0) return null;
-  let email = "";
+  let ok: boolean;
   try {
-    const primary = (await currentUser())?.primaryEmailAddress;
-    if (primary?.verification?.status === "verified") email = primary.emailAddress;
+    ok = await emailVerdict(userId);
   } catch (err) {
     return busyResponse("quota", err);
   }
-  if (email && emailAllowed(email)) return null;
+  if (ok) return null;
   const list = allowedDomains.join(", ");
   return NextResponse.json(
     { error: `For now this is open to ${list} accounts. Sign in with your verified ${allowedDomains[0]} email to ${doing}.`, signIn: true },
