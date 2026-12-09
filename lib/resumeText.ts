@@ -27,6 +27,7 @@ export class ResumeFileError extends Error {
   }
 }
 
+const tooSlow = () => new ResumeFileError("That file took too long to read. Try exporting it again as a PDF.", "error");
 const tooBig = (why: string) => new ResumeFileError(`That file is too big to read: ${why}. Try exporting a shorter PDF.`, "too_big", 413);
 
 function isPdf(b: Uint8Array) {
@@ -40,8 +41,11 @@ const isZip = (b: Uint8Array) => b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03
  * Throws unless the DOCX unzips to at most MAX_DOCX_UNZIPPED in all. Reads the zip's
  * central directory, then inflates each entry with a hard output cap: the sizes a
  * zip declares can't be trusted, and the library that reads DOCX would trust them.
+ * It runs synchronously, so no timer can stop it: the work is bounded instead (at
+ * most MAX_DOCX_ENTRIES parts and MAX_DOCX_UNZIPPED inflated in all), and it gives
+ * up between parts once `deadline` (a Date.now() time) has passed.
  */
-export function checkDocxSize(buf: Buffer): void {
+export function checkDocxSize(buf: Buffer, deadline = Infinity): void {
   const bad = () => new ResumeFileError("That doesn't look like a Word document. Please upload a PDF or DOCX file.", "unreadable");
   // End of central directory: signature 0x06054b50, within the last 64 KB + 22 bytes.
   let eocd = -1;
@@ -57,6 +61,7 @@ export function checkDocxSize(buf: Buffer): void {
   if (entries > MAX_DOCX_ENTRIES) throw tooBig("too many parts");
   let budget = MAX_DOCX_UNZIPPED;
   for (let n = 0; n < entries; n++) {
+    if (Date.now() > deadline) throw tooSlow();
     if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw bad();
     const method = buf.readUInt16LE(p + 10);
     const compressed = buf.readUInt32LE(p + 20);
@@ -85,15 +90,20 @@ export function checkDocxSize(buf: Buffer): void {
   }
 }
 
-async function pdfText(buf: Uint8Array): Promise<string> {
+/** Stops at the next page, and tears the PDF down, once `signal` aborts (the time limit). */
+async function pdfText(buf: Uint8Array, signal: AbortSignal): Promise<string> {
   const { getDocumentProxy } = await import("unpdf");
   const pdf = await getDocumentProxy(buf);
+  const destroy = () => void pdf.loadingTask.destroy().catch(() => {});
+  signal.addEventListener("abort", destroy, { once: true });
   try {
+    if (signal.aborted) throw tooSlow();
     if (pdf.numPages > MAX_PDF_PAGES) throw tooBig(`it has more than ${MAX_PDF_PAGES} pages`);
     // Page by page, stopping once there's enough text (as unpdf's extractText joins them).
     const pages: string[] = [];
     let chars = 0;
     for (let i = 1; i <= pdf.numPages && chars < MAX_RESUME_CHARS; i++) {
+      if (signal.aborted) throw tooSlow();
       const content = await (await pdf.getPage(i)).getTextContent();
       const text = content.items.map((item) => ("str" in item ? item.str + (item.hasEOL ? "\n" : "") : "")).join("");
       pages.push(text);
@@ -101,12 +111,13 @@ async function pdfText(buf: Uint8Array): Promise<string> {
     }
     return pages.join("\n").replace(/[^\S\n]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n");
   } finally {
-    void pdf.loadingTask.destroy().catch(() => {});
+    signal.removeEventListener("abort", destroy);
+    destroy();
   }
 }
 
-async function docxText(buf: Buffer): Promise<string> {
-  checkDocxSize(buf);
+async function docxText(buf: Buffer, deadline: number): Promise<string> {
+  checkDocxSize(buf, deadline);
   const mammoth = await import("mammoth");
   const { value } = await mammoth.extractRawText({ buffer: buf });
   return value;
@@ -117,25 +128,30 @@ export async function extractResumeText(file: File): Promise<string> {
   if (file.size > MAX_RESUME_BYTES) throw tooBig("it's over 4 MB");
   const buf = new Uint8Array(await file.arrayBuffer());
   const name = file.name.toLowerCase();
-  let work: Promise<string>;
-  if (name.endsWith(".pdf") || file.type === "application/pdf") {
-    if (!isPdf(buf)) throw new ResumeFileError("That doesn't look like a PDF. Please upload a PDF or DOCX file.", "unreadable");
-    work = pdfText(buf);
-  } else if (name.endsWith(".docx")) {
-    if (!isZip(buf)) throw new ResumeFileError("That doesn't look like a Word document. Please upload a PDF or DOCX file.", "unreadable");
-    work = docxText(Buffer.from(buf));
-  } else {
-    throw new ResumeFileError("Please upload a PDF or DOCX file.", "unreadable", 400);
-  }
+  const pdf = name.endsWith(".pdf") || file.type === "application/pdf";
+  if (pdf && !isPdf(buf)) throw new ResumeFileError("That doesn't look like a PDF. Please upload a PDF or DOCX file.", "unreadable");
+  if (!pdf && !name.endsWith(".docx")) throw new ResumeFileError("Please upload a PDF or DOCX file.", "unreadable", 400);
+  if (!pdf && !isZip(buf)) throw new ResumeFileError("That doesn't look like a Word document. Please upload a PDF or DOCX file.", "unreadable");
+
+  // The clock starts before any parsing, so the DOCX size check counts against it too.
+  // When it runs out, the PDF is torn down rather than left parsing in the background.
+  const abort = new AbortController();
+  const deadline = Date.now() + PARSE_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      abort.abort();
+      reject(tooSlow());
+    }, PARSE_TIMEOUT_MS);
+  });
+  let work = pdf ? pdfText(buf, abort.signal) : docxText(Buffer.from(buf), deadline);
   // A damaged file is the person's to fix, not a server error.
   work = work.catch((err) => {
     if (err instanceof ResumeFileError) throw err;
+    // Torn down at the time limit: the caller already has its answer.
+    if (abort.signal.aborted) throw tooSlow();
     console.warn("[resume] parser failed", err instanceof Error ? err.message : err);
     throw new ResumeFileError("We couldn't open that file. It may be damaged: try exporting it again as a PDF.", "unreadable");
-  });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new ResumeFileError("That file took too long to read. Try exporting it again as a PDF.", "error")), PARSE_TIMEOUT_MS);
   });
   try {
     return (await Promise.race([work, timeout])).slice(0, MAX_RESUME_CHARS * 2);
