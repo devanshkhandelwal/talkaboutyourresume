@@ -135,18 +135,18 @@ export default async function StatsPage({ searchParams }: { searchParams: Promis
 
 const OUTCOME: Record<UploadRecord["outcome"], string> = {
   read: "Read",
-  unreadable: "No text (scanned?)",
+  unreadable: "No text, damaged or not a PDF/DOCX",
   no_topics: "Nothing to ask about",
-  too_big: "Over 5 MB",
-  error: "Error",
+  too_big: "Too big (4 MB, 10 pages or 20 MB unzipped)",
+  error: "Error or timeout",
 };
 
 const SIZE_BUCKETS = [
   { label: "Under 100 KB", max: 100 * 1024 },
   { label: "100 to 500 KB", max: 500 * 1024 },
   { label: "500 KB to 1 MB", max: 1024 * 1024 },
-  { label: "1 to 5 MB", max: 5 * 1024 * 1024 },
-  { label: "Over 5 MB", max: Infinity },
+  { label: "1 to 4 MB", max: 4 * 1024 * 1024 },
+  { label: "Over 4 MB", max: Infinity },
 ];
 
 function kb(bytes: number) {

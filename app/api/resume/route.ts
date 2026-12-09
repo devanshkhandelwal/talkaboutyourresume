@@ -4,31 +4,20 @@ import { capacityResponse, recordClaudeSpend, underBudget } from "@/lib/budget";
 import { busyResponse, takeDailyResumeRead, trackEvent, trackUpload, type UploadOutcome } from "@/lib/limits";
 import { signProfile, signingReady } from "@/lib/profile";
 import { readResume } from "@/lib/resumeReader";
+import { MAX_RESUME_BYTES, MAX_RESUME_CHARS, ResumeFileError, extractResumeText } from "@/lib/resumeText";
 import type { ClaudeUsage, ResumeProfile } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const MAX_BYTES = 5 * 1024 * 1024;
-
-async function extractText(file: File): Promise<string> {
-  const buf = new Uint8Array(await file.arrayBuffer());
-  const name = file.name.toLowerCase();
-  if (name.endsWith(".pdf") || file.type === "application/pdf") {
-    const { extractText: pdfText, getDocumentProxy } = await import("unpdf");
-    const pdf = await getDocumentProxy(buf);
-    const { text } = await pdfText(pdf, { mergePages: true });
-    return text;
-  }
-  if (name.endsWith(".docx")) {
-    const mammoth = await import("mammoth");
-    const { value } = await mammoth.extractRawText({ buffer: Buffer.from(buf) });
-    return value;
-  }
-  throw new Error("Please upload a PDF or DOCX file.");
-}
+/** Room for the multipart wrapping around a file of MAX_RESUME_BYTES. */
+const MAX_REQUEST_BYTES = MAX_RESUME_BYTES + 64 * 1024;
 
 export async function POST(req: NextRequest) {
+  // Refuse a big upload before reading any of it.
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_REQUEST_BYTES) {
+    return NextResponse.json({ error: "That file is over 4 MB." }, { status: 413 });
+  }
   // Without the signing secret in production, /api/session would refuse the profile:
   // say so before paying to read the resume.
   if (!signingReady()) {
@@ -47,19 +36,29 @@ export async function POST(req: NextRequest) {
     const f = file;
     if (f) after(() => trackUpload(f, outcome));
   };
+  let form: FormData;
   try {
-    const form = await req.formData();
+    form = await req.formData();
+  } catch {
+    return NextResponse.json({ error: "No file uploaded." }, { status: 400 });
+  }
+  try {
     const field = form.get("file");
     if (!(field instanceof File)) {
       return NextResponse.json({ error: "No file uploaded." }, { status: 400 });
     }
     file = field;
-    if (file.size > MAX_BYTES) {
-      recordUpload("too_big");
-      return NextResponse.json({ error: "That file is over 5 MB." }, { status: 413 });
-    }
 
-    const text = (await extractText(file)).replace(/\s+\n/g, "\n").trim().slice(0, 20000);
+    let raw: string;
+    try {
+      raw = await extractResumeText(file);
+    } catch (err) {
+      if (!(err instanceof ResumeFileError)) throw err;
+      after(() => trackEvent("resume_failed"));
+      recordUpload(err.outcome);
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    const text = raw.replace(/\s+\n/g, "\n").trim().slice(0, MAX_RESUME_CHARS);
     if (text.length < 200) {
       after(() => trackEvent("resume_failed"));
       recordUpload("unreadable");

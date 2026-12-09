@@ -54,12 +54,13 @@ export const pendingResume = {
   },
 };
 
-const MAX_BYTES = 5 * 1024 * 1024;
+// The server's cap (lib/resumeText.ts), checked here first so a big file isn't sent at all.
+const MAX_BYTES = 4 * 1024 * 1024;
 
 /** Checks we can do before uploading, so obvious problems show up right away. */
 export function checkResumeFile(file: File): string | null {
   const name = file.name.toLowerCase();
   if (!name.endsWith(".pdf") && !name.endsWith(".docx")) return "Please upload a PDF or DOCX file.";
-  if (file.size > MAX_BYTES) return "That file is over 5 MB.";
+  if (file.size > MAX_BYTES) return "That file is over 4 MB.";
   return null;
 }
