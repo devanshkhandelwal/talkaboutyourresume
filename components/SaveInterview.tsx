@@ -6,32 +6,52 @@ import { SignInButton, useAuth } from "@clerk/nextjs";
 import { authEnabled } from "@/lib/authConfig";
 import type { FeedbackReport, InterviewSession } from "@/lib/types";
 
-type State = "idle" | "saving" | "saved" | "error";
+type State = "idle" | "saving" | "saved" | "removing" | "skipped" | "error";
+
+// What this tab remembers per interview: the saved interview's id, or SKIP.
+const SKIP = "skip";
+const UUID = /^[0-9a-f-]{36}$/i;
 
 /**
  * Results-page card for optional accounts. Signed in: saves this interview's
- * scores and feedback to your profile, once. Signed out: offers Google sign-in,
- * and saves as soon as you come back signed in (the report is still in this tab).
+ * scores and feedback to your profile, once, with a "Don't save this interview"
+ * that takes it off again. Signed out: offers Google sign-in, and saves as soon as
+ * you come back signed in (the report is still in this tab).
  */
 export function SaveInterview(props: { session: InterviewSession; report: FeedbackReport }) {
   return authEnabled ? <ClerkSaveInterview {...props} /> : null;
 }
 
+function remember(key: string, value: string | null) {
+  try {
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, value);
+  } catch {
+    // Storage can be blocked; the server ignores duplicates anyway.
+  }
+}
+
 function ClerkSaveInterview({ session, report }: { session: InterviewSession; report: FeedbackReport }) {
   const { isLoaded, isSignedIn } = useAuth();
   const [state, setState] = useState<State>("idle");
+  const [savedId, setSavedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const key = `tayr.saved.${session.startedAt}`;
 
   useEffect(() => {
     if (!isLoaded || !isSignedIn || state !== "idle") return;
+    let stored: string | null = null;
     try {
-      if (sessionStorage.getItem(key)) {
-        setState("saved");
-        return;
-      }
-    } catch {
-      // Storage can be blocked; the server ignores duplicates anyway.
+      stored = sessionStorage.getItem(key);
+    } catch {}
+    if (stored === SKIP) {
+      setState("skipped");
+      return;
+    }
+    if (stored) {
+      setSavedId(UUID.test(stored) ? stored : null);
+      setState("saved");
+      return;
     }
     setState("saving");
     fetch("/api/interviews", {
@@ -43,15 +63,17 @@ function ClerkSaveInterview({ session, report }: { session: InterviewSession; re
         interviewerId: session.interviewerId,
         isRetry: Boolean(session.retryTopic),
         summary: report.summary,
-        bestMoment: report.bestMoment,
+        // Why the best line worked, not the line itself: a verbatim quote isn't saved.
+        bestMoment: report.bestMoment ? { why: report.bestMoment.why } : null,
         answers: report.answers.map(({ title, question, verdict, tip }) => ({ title, question, verdict, tip })),
       }),
     })
       .then(async (res) => {
-        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Couldn't save this interview.");
-        try {
-          sessionStorage.setItem(key, "1");
-        } catch {}
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Couldn't save this interview.");
+        const id = typeof data.id === "string" ? data.id : null;
+        remember(key, id ?? "1");
+        setSavedId(id);
         setState("saved");
       })
       .catch((e) => {
@@ -60,12 +82,35 @@ function ClerkSaveInterview({ session, report }: { session: InterviewSession; re
       });
   }, [isLoaded, isSignedIn, state, key, session, report]);
 
+  async function unsave() {
+    if (!savedId) return;
+    setState("removing");
+    const res = await fetch(`/api/interviews?id=${encodeURIComponent(savedId)}`, { method: "DELETE" }).catch(() => null);
+    if (!res?.ok) {
+      setError("Couldn't remove it. Please try again.");
+      setState("saved");
+      return;
+    }
+    remember(key, SKIP);
+    setSavedId(null);
+    setError(null);
+    setState("skipped");
+  }
+
+  function saveAfterAll() {
+    remember(key, null);
+    setError(null);
+    setState("idle");
+  }
+
   if (!isLoaded) return null;
+
+  const title = state === "saved" || state === "removing" ? "Saved to your profile" : state === "skipped" ? "Not saved" : "Keep this result";
 
   return (
     <section aria-labelledby="save-profile-title" className="card" style={{ padding: 20 }} aria-live="polite">
       <h2 id="save-profile-title" style={{ margin: "0 0 8px", fontSize: "1.125rem", fontWeight: 600 }}>
-        {state === "saved" ? "Saved to your profile" : "Keep this result"}
+        {title}
       </h2>
       {!isSignedIn ? (
         <>
@@ -78,10 +123,34 @@ function ClerkSaveInterview({ session, report }: { session: InterviewSession; re
             </button>
           </SignInButton>
         </>
-      ) : state === "saved" ? (
-        <p style={{ margin: 0, fontSize: 15 }}>
-          <Link href="/profile">See it on your profile</Link>
-        </p>
+      ) : state === "saved" || state === "removing" ? (
+        <>
+          <p className="muted" style={{ margin: "0 0 12px", fontSize: 15 }}>
+            Your score, verdicts, tips and summary. Not the transcript, your resume or audio.
+          </p>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
+            <Link href="/profile">See it on your profile</Link>
+            {savedId && (
+              <button type="button" className="btn btn-light btn-sm" onClick={unsave} disabled={state === "removing"} aria-busy={state === "removing"}>
+                {state === "removing" ? "Removing..." : "Don't save this interview"}
+              </button>
+            )}
+          </div>
+          {error && (
+            <p className="error" role="alert" style={{ margin: "10px 0 0" }}>
+              {error}
+            </p>
+          )}
+        </>
+      ) : state === "skipped" ? (
+        <>
+          <p className="muted" style={{ margin: "0 0 12px", fontSize: 15 }}>
+            This interview isn&apos;t on your profile.
+          </p>
+          <button type="button" className="btn btn-light btn-sm" onClick={saveAfterAll}>
+            Save it after all
+          </button>
+        </>
       ) : state === "error" ? (
         <>
           <p className="error" role="alert" style={{ margin: "0 0 12px" }}>
