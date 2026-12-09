@@ -47,7 +47,11 @@ function mean(xs: (number | undefined)[]) {
   return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
 }
 
-export const HEDGES = /\b(i think|i guess|i feel like|maybe|probably|kind of|sort of|i'm not sure|i believe)\b/gi;
+/**
+ * Hedging that undercuts a claim. Not "I think" or "I believe" on their own: that's
+ * how many people, and many non-native speakers, open a perfectly confident sentence.
+ */
+export const HEDGES = /\b(i guess|i feel like|maybe|probably|kind of|sort of|i'm not sure)\b/gi;
 export const NUMBERS = /\b\d[\d,.]*%?|\b(one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|hundred|thousand|million|percent|half|double|twice)\b/gi;
 
 export function computeNerdStats(s: InterviewSession): NerdStats {

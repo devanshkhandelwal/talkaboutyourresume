@@ -99,7 +99,7 @@ export default function InterviewPage() {
   // carries it over its hand-offs).
   useEffect(() => {
     const agent = agentRef.current;
-    if (phase !== "live" || !agent || resumeInPrompt.current !== "waiting" || wrapping.current) return;
+    if (phase !== "live" || !agent || resumeInPrompt.current !== "waiting" || wrapping.current || wellbeing.current) return;
     const ready = store.getProfile();
     if (ready) {
       resumeInPrompt.current = "yes";

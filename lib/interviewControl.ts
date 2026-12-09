@@ -1,4 +1,4 @@
-import { NUMBERS } from "./nerdStats";
+import { HEDGES, NUMBERS } from "./nerdStats";
 import type { ResumeProfile } from "./types";
 
 // The interview controller: decisions about the flow that the app makes in code,
@@ -70,11 +70,6 @@ const DISTRESS = new RegExp(
   ].join("|"),
   "i",
 );
-/**
- * Hedging that undercuts a claim. Not "I think" or "I believe" on their own: that's
- * how many people, and many non-native speakers, open a perfectly confident sentence.
- */
-const HEDGES = /\b(i guess|i feel like|maybe|probably|kind of|sort of|i'm not sure)\b/gi;
 /** Filler that stands in for specifics: "a lot faster", "stuff like that", "pretty much". */
 const FUZZY = /\b(a lot|lots of|pretty (much|good|well|big)|stuff|things like that|basically|kind of|sort of|various|a bunch|somewhat|really helped|went well|a while|eventually|some (stuff|things|point)|a project|a class|things were)\b/gi;
 /** Names and proper nouns mid-sentence ("Campus Eats", "Lighthouse", "React"): concrete detail. */

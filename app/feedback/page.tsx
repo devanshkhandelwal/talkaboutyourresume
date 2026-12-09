@@ -424,7 +424,8 @@ export default function FeedbackPage() {
           </Link>
         </p>
 
-        {/* A light card: the email ask shouldn't outweigh practicing again. */}
+        {/* A light card: the email ask shouldn't outweigh practicing again. Not after a wellbeing exit. */}
+        {!wellbeing && (
         <section aria-labelledby="save-title" className="card" style={{ marginTop: 40, padding: 28 }}>
           {saved === "done" ? (
             <p className="display" style={{ fontSize: "1.5rem" }}>You&apos;re on the list. Thanks for trying it!</p>
@@ -456,12 +457,13 @@ export default function FeedbackPage() {
             </form>
           )}
         </section>
+        )}
 
         </div>
 
         <aside aria-label="Your practice" className="aside-sticky">
           {report && total > 0 && !noReport && <SaveInterview session={session} report={report} />}
-          {cost && (cost.voiceMs > 0 || cost.claude.length > 0) && (
+          {cost && !wellbeing && (cost.voiceMs > 0 || cost.claude.length > 0) && (
             <section aria-labelledby="cost-title" className="card" style={{ padding: 20 }}>
               <h2 id="cost-title" style={{ margin: "0 0 10px", fontSize: "1.125rem", fontWeight: 600 }}>
                 What this interview cost
