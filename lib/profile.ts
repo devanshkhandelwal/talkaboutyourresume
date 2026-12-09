@@ -86,20 +86,26 @@ export function cleanProfile(raw: unknown): ResumeProfile | null {
 const canonical = (p: ResumeProfile) =>
   JSON.stringify([p.name, p.headline, p.topics.map((t) => [t.id ?? "", t.title, t.claim, t.probe]), p.flags]);
 
+/**
+ * A Vercel deployment (production or preview; VERCEL_ENV is set by Vercel), where the
+ * secret is required. Locally, `next dev` and `next start` work without it.
+ */
+const onVercel = () => process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview";
+
 let warned = false;
-/** The signing secret, or null when it isn't set (allowed outside production only). */
+/** The signing secret, or null when it isn't set (allowed off Vercel only). */
 function secret(): string | null {
   const s = process.env.PROFILE_SIGNING_SECRET;
   if (s) return s;
-  if (!warned && process.env.NODE_ENV !== "production") {
+  if (!warned && !onVercel()) {
     warned = true;
-    console.warn("[profile] PROFILE_SIGNING_SECRET isn't set: resume profiles aren't signed or checked (development only).");
+    console.warn("[profile] PROFILE_SIGNING_SECRET isn't set: resume profiles aren't signed or checked (local only).");
   }
   return null;
 }
 
-/** False in production without a signing secret: resume profiles can't be trusted there. */
-export const signingReady = () => Boolean(process.env.PROFILE_SIGNING_SECRET) || process.env.NODE_ENV !== "production";
+/** False on a Vercel deployment without a signing secret: resume profiles can't be trusted there. */
+export const signingReady = () => Boolean(process.env.PROFILE_SIGNING_SECRET) || !onVercel();
 
 /** The signature for a cleaned profile, or "" in development without a secret. */
 export function signProfile(p: ResumeProfile): string {

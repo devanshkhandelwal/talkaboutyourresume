@@ -134,7 +134,7 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 |---|---|---|
 | `ANTHROPIC_API_KEY` | Yes | Resume reading and feedback |
 | `DEEPGRAM_API_KEY` | Yes | The voice interview (needs Member access in Deepgram) |
-| `PROFILE_SIGNING_SECRET` | In production | Signs the resume profile so `/api/session` and the voice relay only accept ones `/api/resume` made. Any long random string (`openssl rand -hex 32`); unset in development, profiles aren't checked |
+| `PROFILE_SIGNING_SECRET` | On Vercel (production and preview) | Signs the resume profile so `/api/session` and the voice relay only accept ones `/api/resume` made. Any long random string (`openssl rand -hex 32`); unset locally (`next dev` or `next start`), profiles aren't checked |
 | `ANTHROPIC_RESUME_MODEL`, `ANTHROPIC_FEEDBACK_MODEL`, `DEEPGRAM_THINK_MODEL` | No | Model overrides; defaults in `.env.example` |
 | `MAX_INTERVIEW_MINUTES`, `DAILY_INTERVIEWS_PER_IP` | No | Session length (15) and per-IP daily limit (3) |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | No | Google sign-in and profiles (added by the Clerk integration) |
