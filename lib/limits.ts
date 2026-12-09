@@ -23,6 +23,7 @@ export async function redis(command: (string | number)[]): Promise<unknown> {
     headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify(command),
     cache: "no-store",
+    signal: AbortSignal.timeout(1500),
   });
   if (!res.ok) throw new Error(`Upstash error ${res.status}`);
   const data = (await res.json()) as { result: unknown };

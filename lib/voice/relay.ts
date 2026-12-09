@@ -328,7 +328,12 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   const deadline = sessionDeadline(session);
   if (Date.now() >= deadline) return fail(RELAY_CLOSE.timeUp, "This interview is out of time.");
   outputBytesPerMs = outputRate(session.settings);
-  const claim = await claimPart(o.sessionId, o.part, conn).catch(() => "refused" as const);
+  const claim = await claimPart(o.sessionId, o.part, conn).catch((err) => {
+    // It may have gone through with only the reply lost (a timeout): give it back.
+    log("couldn't claim the session", { session: o.sessionId.slice(0, 8), part: o.part, error: String(err) });
+    release();
+    return "refused" as const;
+  });
   // The browser left while the claim was in flight: give it straight back.
   if (claim === "claimed" && closed) return release();
   if (closed) return;
