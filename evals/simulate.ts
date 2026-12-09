@@ -204,7 +204,7 @@ export async function simulateInterview(o: SimOptions): Promise<SimResult> {
       // Candidate's turn: they see the interviewer as the other speaker.
       const answer = capWords((await call(o.candidateModel, candSystem, messages("user"), 1, 500, tokens.candidate)) || "(long pause)", 120);
       // The candidate starts answering: a directive goes out now if the move-on doesn't depend on the answer.
-      const directive = closing ? null : control?.beforeAnswer();
+      const directive = closing ? null : control?.beforeAnswer()?.directive;
       if (directive) directiveNow = directive;
       // Every turn: the live page swaps in the directive, or just refreshes the conversation.
       if (dg && (directive || o.memory !== false)) await dg.updateThink({ ...settings.agent.think, prompt: livePrompt(directive ?? null) });

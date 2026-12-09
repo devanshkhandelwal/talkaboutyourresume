@@ -1,4 +1,5 @@
 import { HEDGES, NUMBERS } from "./nerdStats";
+import type { ResumeProfile } from "./types";
 
 // The interview controller: decisions about the flow that the app makes in code,
 // instead of leaving them to the interviewer model. The model kept digging into
@@ -296,6 +297,70 @@ export function moveOnLine(action: Action): MoveOnLineId | null {
   return null;
 }
 
+/**
+ * A move-on as the voice relay gets it (RelaySteer): no text, only where to go, by
+ * index into the practice questions and resume topics the server holds. The server
+ * rebuilds the Action and words the directive itself (actionFromSpec, directiveFor).
+ */
+export type SteerSpec = {
+  action: "practice" | "topic" | "revisit" | "any";
+  /** Practice question or resume topic index; for a revisit, the topic it's about, if any. */
+  index?: number;
+  /** For a revisit: what stayed vague, from gradeAnswer's fixed list. */
+  missing?: string[];
+  /** The directive's number. */
+  n: number;
+  followThrough?: boolean;
+};
+
+/** A directive for the next reply: its text (direct mode) and its spec (relay). */
+export type Steer = { directive: string; spec: SteerSpec };
+
+/** What gradeAnswer and checkRepeatClaim say is missing. The relay accepts only these. */
+const MISSING = new Set([
+  "any answer (silence)",
+  "a direct answer",
+  "the number they were asked for",
+  "a reason in their own words",
+  "a concrete detail or result",
+  "their own part",
+  "enough detail",
+  "a confident claim",
+  "an answer to a question they hadn't answered yet",
+]);
+
+/** The relay's form of a move-on. */
+export function steerSpecFor(action: Action, n: number, practice: string[], topics: Topic[], followThrough = false): SteerSpec | null {
+  if (action.kind !== "move_on") return null;
+  const to = action.to;
+  const base = { n, ...(followThrough ? { followThrough } : {}) };
+  if (to.kind === "practice") return { action: "practice", index: practice.indexOf(to.question), ...base };
+  if (to.kind === "topic") return { action: "topic", index: topics.findIndex((t) => t.id === to.id), ...base };
+  if (to.kind === "revisit") return { action: "revisit", index: topics.findIndex((t) => t.id === to.note.story), missing: to.note.missing, ...base };
+  return { action: "any", ...base };
+}
+
+/** Rebuilds a move-on from a spec, using the server's own lists; null if it doesn't fit them. */
+export function actionFromSpec(spec: unknown, practice: string[], topics: Topic[]): { action: Action; n: number; followThrough: boolean } | null {
+  if (!spec || typeof spec !== "object") return null;
+  const s = spec as Partial<SteerSpec>;
+  const n = Number.isInteger(s.n) && s.n! > 0 ? Math.min(s.n!, 999) : 1;
+  const i = Number.isInteger(s.index) ? s.index! : -1;
+  const followThrough = s.followThrough === true;
+  const move = (to: MoveTarget) => ({ action: { kind: "move_on" as const, to, reason: "" }, n, followThrough });
+  if (s.action === "practice") return practice[i] ? move({ kind: "practice", question: practice[i] }) : null;
+  if (s.action === "topic") return topics[i] ? move({ kind: "topic", id: topics[i].id, title: topics[i].title }) : null;
+  if (s.action === "revisit") {
+    const missing = (Array.isArray(s.missing) ? s.missing : []).filter((m): m is string => typeof m === "string" && MISSING.has(m)).slice(0, 4);
+    return move({ kind: "revisit", note: { story: topics[i]?.id ?? "", turn: 0, missing } });
+  }
+  if (s.action === "any") return move({ kind: "any" });
+  return null;
+}
+
+/** The resume topics the controller moves between, from a profile. */
+export const topicsOf = (p: ResumeProfile): Topic[] => p.topics.map((t) => ({ id: t.id ?? t.title, title: t.title, claim: t.claim }));
+
 /** Lines the controller makes the interviewer say start like this. */
 export const isMoveOnLine = (text: string) => /^Actually, (let's leave that there|let me go back to something from earlier)/.test(text.trim());
 
@@ -377,8 +442,16 @@ export class InterviewController {
     };
   }
 
+  /** The directive for a move-on, as text and as the relay's spec. */
+  private steer(action: Action, followThrough = false): Steer | null {
+    const n = ++this.directives;
+    const directive = directiveFor(action, n, this.o.topics, { followThrough });
+    const spec = steerSpecFor(action, n, this.o.practice, this.o.topics, followThrough);
+    return directive && spec ? { directive, spec } : null;
+  }
+
   /** The candidate started answering. Returns a directive to send now, or null. */
-  beforeAnswer(): string | null {
+  beforeAnswer(): Steer | null {
     if (this.expected || this.s.story === "warmup") return null;
     if (this.followThrough) {
       const action = this.followThrough;
@@ -387,7 +460,7 @@ export class InterviewController {
       this.directed = true;
       this.throughNow = true;
       this.log.push({ line: this.lines, event: `directive: ${action.kind === "move_on" ? action.reason : ""} (follow-through)` });
-      return directiveFor(action, ++this.directives, this.o.topics, { followThrough: true });
+      return this.steer(action, true);
     }
     if (this.queued) {
       const action = this.queued;
@@ -395,7 +468,7 @@ export class InterviewController {
       this.expected = action;
       this.directed = true;
       this.log.push({ line: this.lines, event: `directive: ${action.kind === "move_on" ? action.reason : ""} (queued)` });
-      return directiveFor(action, ++this.directives, this.o.topics);
+      return this.steer(action);
     }
     const c = this.context();
     if (this.s.followUps < c.policy.maxFollowUps && !c.practiceDue) return null;
@@ -405,7 +478,7 @@ export class InterviewController {
     this.expected = action;
     this.directed = true;
     this.log.push({ line: this.lines, event: `directive: ${action.reason}` });
-    return directiveFor(action, ++this.directives, this.o.topics);
+    return this.steer(action);
   }
 
   /** The candidate's answer, once transcribed. */

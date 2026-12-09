@@ -9,8 +9,8 @@ import { MicLevel } from "@/components/MicLevel";
 import { costLedger } from "@/lib/cost";
 import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
-import { DEFAULT_POLICY, InterviewController, MOVE_ON_LINES } from "@/lib/interviewControl";
-import { CLOSING_LINE, CLOSING_PROMPT, GOODBYE, GOODBYE_LINE, RESUME_FAILED_PROMPT, SILENCE, SILENCE_LINES, resumeArrivedPrompt, type InterviewMode } from "@/lib/prompts";
+import { DEFAULT_POLICY, InterviewController, topicsOf } from "@/lib/interviewControl";
+import { CLOSING_LINE, GOODBYE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
 import { store } from "@/lib/store";
 import { InterviewAgent, type AgentStatus } from "@/lib/voice/agent";
@@ -21,8 +21,6 @@ type ResumeInPrompt = "yes" | "waiting" | "none";
 
 
 type Phase = "lobby" | "starting" | "live" | "ending";
-
-const topicsOf = (p: ResumeProfile) => p.topics.map((t) => ({ id: t.id ?? t.title, title: t.title, claim: t.claim }));
 
 /** The app's own lines for a quiet candidate, to tell them apart from the interviewer's replies. */
 const silenceLines = new Set<string>(Object.values(SILENCE_LINES));
@@ -89,20 +87,21 @@ export default function InterviewPage() {
   }, [pending.status]);
 
   // The interview started before the resume was read: give the interviewer the resume
-  // when it's ready, or tell it there isn't one. UpdatePrompt works with the direct
-  // connection and the relay alike (the relay carries it over its hand-offs).
+  // when it's ready, or tell it there isn't one. Works with the direct connection and
+  // the relay alike (the relay checks the resume's signature, writes the note itself and
+  // carries it over its hand-offs).
   useEffect(() => {
     const agent = agentRef.current;
     if (phase !== "live" || !agent || resumeInPrompt.current !== "waiting" || wrapping.current) return;
     const ready = store.getProfile();
     if (ready) {
       resumeInPrompt.current = "yes";
-      agent.addToPrompt(resumeArrivedPrompt(ready, modeRef.current));
+      agent.addPrompt({ id: "resumeArrived", profile: ready, signature: store.getProfileSignature(), mode: modeRef.current });
       if (modeRef.current !== "general") controllerRef.current?.setTopics(topicsOf(ready));
     } else if (pending.status === "error") {
       resumeInPrompt.current = "none";
       modeRef.current = "general";
-      agent.addToPrompt(RESUME_FAILED_PROMPT);
+      agent.addPrompt({ id: "resumeFailed" });
     }
   }, [phase, profile, pending.status]);
 
@@ -268,8 +267,8 @@ export default function InterviewPage() {
         onStatus: setStatus,
         onTurnStart: () => {
           if (wrapping.current || !controller) return;
-          const directive = controller.beforeAnswer();
-          if (directive) agentRef.current?.steer(directive);
+          const steer = controller.beforeAnswer();
+          if (steer) agentRef.current?.steer(steer);
         },
         onLine: (line) => {
           linesRef.current = [...linesRef.current, line];
@@ -280,7 +279,7 @@ export default function InterviewPage() {
             if (line.role === "user") controller.onCandidate(line.content);
             else {
               const moveOn = controller.onInterviewer(line.content);
-              if (moveOn) agentRef.current?.sayAtNextPause(MOVE_ON_LINES[moveOn]);
+              if (moveOn) agentRef.current?.sayAtNextPause(moveOn);
             }
           }
           if (!wrapping.current || line.role !== "assistant" || saidGoodbye.current) return;
@@ -291,7 +290,7 @@ export default function InterviewPage() {
             repliesAfterClose.current = 0;
           } else if (repliesAfterClose.current !== null && ++repliesAfterClose.current >= 2) {
             // Still no goodbye two replies after asking for their questions: say it for them.
-            agentRef.current?.say(GOODBYE_LINE);
+            agentRef.current?.say("goodbye");
           }
         },
         onError: (msg) => setError(msg),
@@ -307,8 +306,7 @@ export default function InterviewPage() {
       });
       agent.watchSilence({
         ...SILENCE,
-        line: (step, muted) =>
-          step === "warn" ? SILENCE_LINES.warn : muted ? SILENCE_LINES.nudgeMuted : wrapping.current ? SILENCE_LINES.nudgeClosing : SILENCE_LINES.nudge,
+        line: (step, muted) => (step === "warn" ? "warn" : muted ? "nudgeMuted" : wrapping.current ? "nudgeClosing" : "nudge"),
       });
       agentRef.current = agent;
       // False if the page's cleanup stopped the agent while it was starting.
@@ -326,7 +324,7 @@ export default function InterviewPage() {
         setTimeout(() => {
           wrapping.current = true;
           // The app, not the model, decides when to close (see CLOSING_LINE in lib/prompts.ts).
-          agent.closeAtNextPause(CLOSING_PROMPT, CLOSING_LINE);
+          agent.closeAtNextPause({ id: "closing" }, "closing");
         }, Math.max(30_000, maxMs - 2 * 60_000)),
         setTimeout(() => finishRef.current(), maxMs),
       );
@@ -371,7 +369,7 @@ export default function InterviewPage() {
   }, [camera]);
 
   function takeMoment() {
-    agentRef.current?.say("Of course, take your time.");
+    agentRef.current?.say("moment");
   }
 
   if (!loaded) return null;

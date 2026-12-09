@@ -1,3 +1,4 @@
+import { MOVE_ON_LINES } from "./interviewControl";
 import type { Interviewer } from "./interviewers";
 import type { ResumeProfile } from "./types";
 
@@ -263,6 +264,41 @@ export const SILENCE_LINES = {
   nudgeMuted: "Looks like you're on mute. Unmute whenever you're ready.",
   warn: "Are you still there? I'll end the interview if I don't hear from you.",
 };
+
+/**
+ * Every line the app makes the interviewer say word for word, by id. Through the
+ * voice relay the browser sends only the id (RelaySay) and the server speaks the
+ * line, so a modified browser can't put other words in the interviewer's voice.
+ */
+export const APP_LINES = {
+  closing: CLOSING_LINE,
+  goodbye: GOODBYE_LINE,
+  ...SILENCE_LINES,
+  /** The "Give me a moment" button. */
+  moment: "Of course, take your time.",
+  ...MOVE_ON_LINES,
+} as const;
+export type AppLineId = keyof typeof APP_LINES;
+export const isAppLineId = (v: unknown): v is AppLineId => typeof v === "string" && Object.hasOwn(APP_LINES, v);
+
+/**
+ * What the app adds to the interviewer's prompt mid-interview, by id (RelayPrompt
+ * through the relay, which builds the text). The resume arriving carries the profile
+ * and its signature from /api/resume; the relay checks both.
+ */
+export type PromptAddition =
+  | { id: "closing" }
+  | { id: "resumeFailed" }
+  | { id: "resumeArrived"; profile: ResumeProfile; signature: string | null; mode: InterviewMode };
+export type PromptAdditionId = PromptAddition["id"];
+export const isPromptAdditionId = (v: unknown): v is PromptAdditionId => v === "closing" || v === "resumeFailed" || v === "resumeArrived";
+
+/** The text of a prompt addition. */
+export function promptAdditionText(p: PromptAddition): string {
+  if (p.id === "closing") return CLOSING_PROMPT;
+  if (p.id === "resumeFailed") return RESUME_FAILED_PROMPT;
+  return resumeArrivedPrompt(p.profile, p.mode);
+}
 
 // Deepgram's managed LLM only keeps the last couple of exchanges of the conversation
 // (its context_length, about 1,000-1,700 characters, can only be raised with your own

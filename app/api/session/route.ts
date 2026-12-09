@@ -125,7 +125,8 @@ export async function POST(req: NextRequest) {
   if (relayMode(body.relay === true)) {
     const sessionId = crypto.randomUUID();
     try {
-      await createVoiceSession(sessionId, { settings, startedAt: Date.now(), maxMs: sessionMinutes * 60_000 });
+      // The relay words its notes to the interviewer from these, not from the browser.
+      await createVoiceSession(sessionId, { settings, startedAt: Date.now(), maxMs: sessionMinutes * 60_000, profile, questions: mode === "resume" ? [] : questions, mode });
     } catch (err) {
       console.error("[session] couldn't create the voice session", err);
       return NextResponse.json({ error: "Couldn't start the voice session. Please try again." }, { status: 502 });
