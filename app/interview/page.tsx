@@ -725,7 +725,7 @@ function PrivacyCard({ onClose }: { onClose: () => void }) {
         <li>During the call our server keeps the conversation so the interviewer can follow it, and deletes it when the call ends.</li>
         <li>The recording stays in this browser tab so you can replay or download it. It isn&apos;t uploaded to us.</li>
         <li>After the call, the transcript goes to Anthropic to write your feedback. We don&apos;t keep the full transcript or your resume.</li>
-        <li>If you&apos;re signed in, your score and feedback are saved to your profile. You can skip saving or delete it later.</li>
+        <li>If you&apos;re signed in, your score and feedback are saved to your profile when the results load. You can remove it there or from your profile.</li>
         <li>If anyone else is in the room, they may be heard. Let them know first.</li>
         <li>Nothing is shared with employers.</li>
       </ul>

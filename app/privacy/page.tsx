@@ -81,7 +81,8 @@ export default function Privacy() {
             the verbatim best line aren&apos;t saved. See the <Policy href="https://neon.com/privacy-policy">Neon privacy policy</Policy>.
           </li>
           <li>
-            You can choose &ldquo;Don&apos;t save this interview&rdquo; on the results page, delete one interview or all of them from your profile, or delete
+            Saving happens when the results load. You can choose &ldquo;Remove from my profile&rdquo; on the results page, delete one interview or all of them
+            from your profile, or delete
             your account. Deleting your account deletes your saved interviews and, if we know it, your waitlist email. A daily cleanup also removes saved
             interviews of deleted accounts.
           </li>

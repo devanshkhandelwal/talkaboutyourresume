@@ -14,8 +14,8 @@ const UUID = /^[0-9a-f-]{36}$/i;
 
 /**
  * Results-page card for optional accounts. Signed in: saves this interview's
- * scores and feedback to your profile, once, with a "Don't save this interview"
- * that takes it off again. Signed out: offers Google sign-in, and saves as soon as
+ * scores and feedback to your profile as soon as the results load, once, with
+ * "Remove from my profile" to delete it again. Signed out: offers Google sign-in, and saves as soon as
  * you come back signed in (the report is still in this tab).
  */
 export function SaveInterview(props: { session: InterviewSession; report: FeedbackReport }) {
@@ -48,11 +48,13 @@ function ClerkSaveInterview({ session, report }: { session: InterviewSession; re
       setState("skipped");
       return;
     }
-    if (stored) {
-      setSavedId(UUID.test(stored) ? stored : null);
+    if (stored && UUID.test(stored)) {
+      setSavedId(stored);
       setState("saved");
       return;
     }
+    // Not saved yet, or saved by an older version that only stored "1": saving again
+    // is a no-op on the server and returns the id, which "Remove from my profile" needs.
     setState("saving");
     fetch("/api/interviews", {
       method: "POST",
@@ -72,7 +74,7 @@ function ClerkSaveInterview({ session, report }: { session: InterviewSession; re
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Couldn't save this interview.");
         const id = typeof data.id === "string" ? data.id : null;
-        remember(key, id ?? "1");
+        if (id) remember(key, id);
         setSavedId(id);
         setState("saved");
       })
@@ -105,7 +107,7 @@ function ClerkSaveInterview({ session, report }: { session: InterviewSession; re
 
   if (!isLoaded) return null;
 
-  const title = state === "saved" || state === "removing" ? "Saved to your profile" : state === "skipped" ? "Not saved" : "Keep this result";
+  const title = state === "saved" || state === "removing" ? "Saved to your profile" : state === "skipped" ? "Removed from your profile" : "Keep this result";
 
   return (
     <section aria-labelledby="save-profile-title" className="card" style={{ padding: 20 }} aria-live="polite">
@@ -132,7 +134,7 @@ function ClerkSaveInterview({ session, report }: { session: InterviewSession; re
             <Link href="/profile">See it on your profile</Link>
             {savedId && (
               <button type="button" className="btn btn-light btn-sm" onClick={unsave} disabled={state === "removing"} aria-busy={state === "removing"}>
-                {state === "removing" ? "Removing..." : "Don't save this interview"}
+                {state === "removing" ? "Removing..." : "Remove from my profile"}
               </button>
             )}
           </div>
@@ -145,7 +147,7 @@ function ClerkSaveInterview({ session, report }: { session: InterviewSession; re
       ) : state === "skipped" ? (
         <>
           <p className="muted" style={{ margin: "0 0 12px", fontSize: 15 }}>
-            This interview isn&apos;t on your profile.
+            This interview was deleted from your profile.
           </p>
           <button type="button" className="btn btn-light btn-sm" onClick={saveAfterAll}>
             Save it after all

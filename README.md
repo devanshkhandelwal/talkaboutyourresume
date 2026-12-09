@@ -103,7 +103,7 @@ Where it's kept:
 | Resume text, transcript, feedback, planned answers, voice measurements | The browser tab (`sessionStorage`) | Until the tab closes |
 | Interview audio | Browser memory | Until refresh |
 | Practice dates, theme choice | The browser (`localStorage`) | Until browser data is cleared |
-| Saved interviews (signed in): date, length, interviewer, condensed questions, verdicts, tips (may quote a few words), summary, why the best moment worked. No transcript, resume, audio or verbatim best line | Neon Postgres | Until the user skips or deletes one, deletes all, or deletes the account (webhook, plus the daily cleanup) |
+| Saved interviews (signed in): date, length, interviewer, condensed questions, verdicts, tips (may quote a few words), summary, why the best moment worked. No transcript, resume, audio or verbatim best line | Neon Postgres | Until the user removes one (results page or profile), deletes all, or deletes the account (webhook, plus the daily cleanup) |
 | Relay session (`voice:{id}`): Deepgram settings including the interviewer prompt | Upstash Redis | Deleted when the interview ends or its last connection closes; otherwise the TTL (~27 min) |
 | Rate-limit counters, keyed by an HMAC of the IP | Upstash Redis | 26 hours |
 | Upload records: type, size, outcome (never name or content) | Upstash Redis | Last 500 |
