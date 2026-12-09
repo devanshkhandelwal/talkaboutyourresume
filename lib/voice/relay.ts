@@ -65,18 +65,25 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   /** This socket's id in the session's lease (see claimPart). */
   const conn = crypto.randomUUID();
   let claimed = false;
+  /**
+   * Set once this connection is over (the browser left, or the relay closed it).
+   * Checked after every await: anything still to come, Deepgram included, is skipped.
+   */
+  let closed = false;
   const close = (code: number, reason: string) => {
     if (client.readyState === client.OPEN || client.readyState === client.CONNECTING) client.close(code, reason);
   };
   /** Closes Deepgram here, not when the browser gets round to acknowledging the close. */
   const shutdown = (code: number, reason: string) => {
+    closed = true;
     if (upstream && upstream.readyState <= WebSocket.OPEN) upstream.close(1000);
     close(code, reason);
   };
   const fail = (code: number, description: string) => {
     if (client.readyState === client.OPEN) client.send(JSON.stringify({ type: "RelayError", code, description }));
-    close(code, description.slice(0, 120));
+    shutdown(code, description.slice(0, 120));
   };
+  const release = () => void releasePart(o.sessionId, conn).catch((err) => log("couldn't release the lease", { error: String(err) }));
 
   // Buffer what the browser sends until Deepgram is ready.
   const pending: { data: RawData; isBinary: boolean }[] = [];
@@ -86,6 +93,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   const started = new Promise<void>((r) => (resolveStart = r));
 
   client.on("message", (data, isBinary) => {
+    if (closed) return;
     if (!startMsg) {
       if (isBinary) return;
       try {
@@ -137,9 +145,16 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     timers = [];
     if (upstream && upstream.readyState <= WebSocket.OPEN) upstream.close(1000);
   };
+  client.on("error", (err) => {
+    log("client socket error", { session: o.sessionId.slice(0, 8), part: o.part, error: String(err) });
+    shutdown(1011, "Connection error.");
+  });
   client.on("close", () => {
+    closed = true;
+    // Stop waiting for a RelayStart that won't come.
+    resolveStart?.();
     cleanup();
-    if (claimed) void releasePart(o.sessionId, conn).catch((err) => log("couldn't release the lease", { error: String(err) }));
+    if (claimed) release();
     const seconds = Math.round((Date.now() - openedAt) / 1000);
     const sorted = [...stats.latencies].sort((a, b) => a - b);
     log("closed", {
@@ -155,16 +170,20 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
 
   // 1. The interview must exist, be current, and have time left.
   const session = await getVoiceSession(o.sessionId).catch(() => null);
+  if (closed) return;
   if (!session) return fail(RELAY_CLOSE.notFound, "This interview session wasn't found or has expired.");
   const deadline = sessionDeadline(session);
   if (Date.now() >= deadline) return fail(RELAY_CLOSE.timeUp, "This interview is out of time.");
-  if (!(await claimPart(o.sessionId, o.part, conn).catch(() => false))) {
-    return fail(RELAY_CLOSE.superseded, "A newer connection replaced this one.");
-  }
+  const won = await claimPart(o.sessionId, o.part, conn).catch(() => false);
+  // The browser left while the claim was in flight: give it straight back.
+  if (won && closed) return release();
+  if (closed) return;
+  if (!won) return fail(RELAY_CLOSE.superseded, "A newer connection replaced this one.");
   claimed = true;
 
   // 2. Wait for the browser's RelayStart.
   const gotStart = await Promise.race([started.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), START_TIMEOUT_MS))]);
+  if (closed) return;
   if (!gotStart || !startMsg) return fail(RELAY_CLOSE.badStart, "The connection didn't start properly.");
   const start: RelayStart = startMsg;
   const settings = continuationSettings(session.settings, start);
@@ -182,6 +201,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   upstream.binaryType = "arraybuffer";
   const up = upstream;
   up.onopen = () => {
+    if (closed) return up.close(1000);
     up.send(JSON.stringify(settings));
     for (const m of pending.splice(0)) forward(m.data, m.isBinary);
   };
@@ -197,7 +217,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     }
   };
   up.onerror = () => fail(RELAY_CLOSE.upstream, "Couldn't reach the voice service.");
-  up.onclose = (ev) => close(ev.code === 1000 ? 1000 : RELAY_CLOSE.upstream, ev.reason || "The voice service closed the session.");
+  up.onclose = (ev) => shutdown(ev.code === 1000 ? 1000 : RELAY_CLOSE.upstream, ev.reason || "The voice service closed the session.");
 
   // 4. Limits: the interview's deadline, this connection's lifetime, and newer parts.
   const now = Date.now();
@@ -207,7 +227,9 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     timers.push(setTimeout(() => fail(RELAY_CLOSE.partLimit, "This connection reached its time limit."), o.connectionMs));
   }
   const checkSuperseded = async () => {
-    if (!(await holdsLease(o.sessionId, conn).catch(() => true))) {
+    const current = await holdsLease(o.sessionId, conn).catch(() => true);
+    if (closed) return;
+    if (!current) {
       timers.push(setTimeout(() => shutdown(RELAY_CLOSE.superseded, "Replaced by a newer connection."), OVERLAP_MS));
       return;
     }
