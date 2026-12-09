@@ -91,13 +91,25 @@ export default function Privacy() {
         <h2 style={H2}>What our server keeps (Upstash Redis)</h2>
         <ul className="muted" style={UL}>
           <li>
-            During a call, a record of the session, including the interviewer&apos;s instructions with your resume excerpts. It&apos;s deleted when the
-            interview ends or the call disconnects. If that fails, it expires within about 30 minutes.
+            During a call: the interviewer&apos;s instructions (with your first name and resume excerpts), the conversation so far, and which notes were added
+            to the interviewer. They&apos;re deleted when the interview ends or the call disconnects. If that fails, they expire within about 30 minutes.
           </li>
-          <li>Daily usage limits, counted against a keyed hash of your IP address, not the address itself. They expire after 26 hours.</li>
+          <li>
+            A short record of each interview you start: whose daily allowance it used (your account id if you&apos;re signed in, otherwise a keyed hash of
+            your network address), when it started, and a hash of a random token your browser holds to prove it&apos;s yours. It&apos;s kept for 26 hours so
+            the feedback can be checked against it.
+          </li>
+          <li>
+            Daily limits, counted per account if you&apos;re signed in, or against a keyed hash of your IP address, never the address itself. They expire
+            after 26 hours. If sign-in is limited to some email domains, whether your account qualifies is remembered for up to 5 minutes.
+          </li>
+          <li>The app&apos;s total spending for the day, with no link to you, kept for 8 days.</li>
           <li>The type, size and outcome of the last 500 resume uploads (for example &ldquo;PDF, 180 KB, read&rdquo;), never the file name or contents.</li>
-          <li>Daily totals of a few steps, like how many interviews were started or finished. These are counts only, not tied to you.</li>
-          <li>Waitlist emails, if you give one. They&apos;re deleted after 12 months, or sooner if you ask.</li>
+          <li>Daily totals of a few steps, like how many interviews were started or finished. These are counts only, not tied to you, kept for 400 days.</li>
+          <li>
+            Waitlist emails, if you give one, and which account gave it if you were signed in. They&apos;re deleted after 12 months, when you delete your
+            account, or sooner if you ask.
+          </li>
           <li>
             See the <Policy href="https://upstash.com/trust/privacy.pdf">Upstash privacy policy</Policy>.
           </li>
@@ -105,9 +117,10 @@ export default function Privacy() {
 
         <h2 style={H2}>Hosting and analytics (Vercel)</h2>
         <p className="muted">
-          The app runs on Vercel. Like any web host, Vercel keeps request logs, which include IP addresses, for a limited time per its policy. We count
-          anonymous page views with Vercel Web Analytics, which uses no cookies. See the{" "}
-          <Policy href="https://vercel.com/legal/privacy-policy">Vercel privacy policy</Policy>.
+          The app runs on Vercel. Like any web host, Vercel keeps request logs, which include IP addresses, for a limited time per its policy. Our own
+          server logs note errors and short session ids, not your resume, what you said or your email. Alerts we send ourselves about spending and voice
+          usage contain totals and times, nothing about you. We count anonymous page views with Vercel Web
+          Analytics, which uses no cookies. See the <Policy href="https://vercel.com/legal/privacy-policy">Vercel privacy policy</Policy>.
         </p>
 
         <h2 style={H2}>What we never do</h2>

@@ -92,9 +92,10 @@ Where data goes:
 | Provider | What it gets | Retention |
 |---|---|---|
 | Anthropic | Resume text with most contact details removed (emails, phone numbers, profile links, the header's street address and ZIP; best effort, `lib/redact.ts`) (Haiku reads it); after the call, the transcript, resume topics and planned answers (Sonnet writes feedback) | Per [Anthropic's policy](https://www.anthropic.com/legal/privacy) |
-| Deepgram | Mic audio, through our relay; the interviewer prompt (first name, headline, resume topics and flags, custom questions) and the whole conversation, which Deepgram passes to Claude as the think model. Every session sets `mip_opt_out` | Per [Deepgram's policy](https://deepgram.com/privacy) |
+| Deepgram | Mic audio, through our relay (always on Vercel; a browser token only with `ALLOW_DIRECT_VOICE=1`); the interviewer prompt (first name, headline, resume topics and flags, practice questions) and the whole conversation, which Deepgram passes to Claude as the think model. Every session's Settings set `mip_opt_out: true` | Per [Deepgram's policy](https://deepgram.com/privacy) |
 | Clerk (signed in) | Google account name, email, picture | Per [Clerk's policy](https://clerk.com/legal/privacy) |
-| Vercel | Hosting request logs (IP addresses); cookieless Web Analytics | Per [Vercel's policy](https://vercel.com/legal/privacy-policy) |
+| Vercel | Hosting request logs (IP addresses) and our server logs (errors, 8-character session ids; no resume text, transcript or email); cookieless Web Analytics | Per [Vercel's policy](https://vercel.com/legal/privacy-policy) |
+| `ALERT_WEBHOOK_URL` (Slack/Discord) | Budget alerts (the day's total) and voice-watch alerts (session times, minutes, cost, balance). Nothing about a person | Per that service |
 
 Where it's kept:
 
@@ -104,11 +105,16 @@ Where it's kept:
 | Interview audio | Browser memory | Until refresh |
 | Practice dates, theme choice | The browser (`localStorage`) | Until browser data is cleared |
 | Saved interviews (signed in): date, length, interviewer, condensed questions, verdicts, tips (may quote a few words), summary, why the best moment worked. No transcript, resume, audio or verbatim best line | Neon Postgres | Until the user removes one (results page or profile), deletes all, or deletes the account (webhook, plus the daily cleanup) |
-| Relay session (`voice:{id}`): Deepgram settings including the interviewer prompt | Upstash Redis | Deleted when the interview ends or its last connection closes; otherwise the TTL (~27 min) |
-| Rate-limit counters, keyed by an HMAC of the IP | Upstash Redis | 26 hours |
+| Relay session: `voice:{id}` (Settings, including the interviewer prompt), `:history` (the conversation, last 80 lines), `:extras` (prompt additions by id; a resume that arrived late) | Upstash Redis | Deleted when the interview ends or its last connection closes; otherwise expires 10 min after the interview's deadline (~27 min from the start) |
+| Relay lease `voice:{id}:lease`: connection ids, ended flag | Upstash Redis | 1 hour |
+| Interview record `interview:{id}`: quota key, whose (`u:<Clerk userId>` or `ip:<HMAC>`), SHA-256 of the owner token, start time, reserved cost; `:released` | Upstash Redis | 26 hours |
+| Budget: `spend:{day}`, `interview:{id}:settled` / `:connected`, alert flags | Upstash Redis | 8 days |
+| Daily counters `interviews`, `retries`, `resume-reads`, `feedback`, `track`, `waitlist`, `saves`, `releases`, keyed by `u:<Clerk userId>` or `ip:<HMAC of the IP>` (`IP_HASH_SECRET`) | Upstash Redis | 26 hours |
+| Email-domain verdict `email-ok:{domains}:{userId}` (only with `ALLOWED_EMAIL_DOMAINS`) | Upstash Redis | 5 min (allowed) / 1 min (refused) |
+| Voice-watch dedupe and last balance (`voicewatch:*`) | Upstash Redis | Up to 2 days |
 | Upload records: type, size, outcome (never name or content) | Upstash Redis | Last 500 |
 | Daily usage counts | Upstash Redis | 400 days |
-| Waitlist emails | Upstash Redis | 12 months (daily cleanup), or on account deletion if linked |
+| Waitlist emails (`emails`, `email_log` of the latest 5,000) and the account link `waitlist-user:{userId}` | Upstash Redis | 12 months (daily cleanup), or on account deletion if linked |
 
 Nothing from a practice session is shared with employers or sold. The plain-language version is at [/privacy](https://talkaboutyourresume.vercel.app/privacy); terms are at [/terms](https://talkaboutyourresume.vercel.app/terms).
 

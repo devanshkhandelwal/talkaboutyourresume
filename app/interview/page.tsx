@@ -579,7 +579,7 @@ export default function InterviewPage() {
             </button>
             <div style={{ position: "relative" }}>
               <p style={{ margin: 0, maxWidth: 420, fontSize: 13, color: "var(--inv-ink-3)" }}>
-                Your voice streams to Deepgram to run the call. A recording is saved on this device only. If anyone else is in the room, let them know.{" "}
+                Your voice streams through our server to Deepgram to run the call. A recording is saved on this device only. If anyone else is in the room, let them know.{" "}
                 <button
                   type="button"
                   aria-expanded={privacyOpen}
