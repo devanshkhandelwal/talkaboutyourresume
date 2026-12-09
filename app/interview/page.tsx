@@ -11,7 +11,7 @@ import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
 import { DEFAULT_POLICY, InterviewController, RETRY_POLICY, topicsOf } from "@/lib/interviewControl";
 import { CHECK_IN_DIRECTIVE, crisisLevel, isCrisisReply } from "@/lib/crisis";
-import { CLOSING_LINE, GOODBYE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
+import { CLOSING_LINE, GOODBYE, RETRY_CLOSING_LINE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
 import { store } from "@/lib/store";
 import { InterviewAgent, type AgentStatus } from "@/lib/voice/agent";
@@ -289,10 +289,11 @@ export default function InterviewPage() {
           if (wrapping.current || !controller) return;
           const steer = controller.beforeAnswer();
           if (steer) agentRef.current?.steer(steer);
-          // A retry that's done (follow-ups spent, or they got flustered): close instead of digging on.
+          // A retry that's done (follow-ups spent, or they got flustered): the directive keeps this
+          // reply to an acknowledgment, then the app closes instead of digging on.
           if (controller.closeDue) {
             wrapping.current = true;
-            agentRef.current?.closeAtNextPause({ id: "closing" }, "closing");
+            agentRef.current?.closeAtNextPause({ id: "closing" }, "retryClosing");
           }
         },
         onLine: (line) => {
@@ -319,7 +320,7 @@ export default function InterviewPage() {
           if (GOODBYE.test(line.content)) {
             saidGoodbye.current = true;
             timers.current.push(setTimeout(() => finishRef.current(), 5000));
-          } else if (line.content === CLOSING_LINE) {
+          } else if (line.content === CLOSING_LINE || line.content === RETRY_CLOSING_LINE) {
             repliesAfterClose.current = 0;
           } else if (repliesAfterClose.current !== null && ++repliesAfterClose.current >= 2) {
             // Still no goodbye two replies after asking for their questions: say it for them.

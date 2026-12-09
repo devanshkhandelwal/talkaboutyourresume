@@ -254,6 +254,9 @@ export const GOODBYE = /\b(good ?bye|take care|best of luck|good luck with|have 
 /** What the interviewer says, word for word, when time is up. Follows its last question, so it moves on from it. */
 export const CLOSING_LINE = "Actually, let's leave it there, since we're just about out of time. Before we wrap up, what questions do you have for me?";
 
+/** CLOSING_LINE for a retry the controller ended early (follow-ups spent): time isn't up, the answer's done. */
+export const RETRY_CLOSING_LINE = "Thanks for taking another pass at that one. Before we finish, is there anything you'd like to ask me?";
+
 /** Added to the prompt (Deepgram's UpdatePrompt appends) right before CLOSING_LINE is said. */
 export const CLOSING_PROMPT = `
 
@@ -286,6 +289,7 @@ export const SILENCE_LINES = {
  */
 export const APP_LINES = {
   closing: CLOSING_LINE,
+  retryClosing: RETRY_CLOSING_LINE,
   goodbye: GOODBYE_LINE,
   ...SILENCE_LINES,
   /** The "Give me a moment" button. */

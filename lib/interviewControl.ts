@@ -287,6 +287,10 @@ const quote = (s: string) => `"${s.replace(/\s+/g, " ").replace(/"/g, "'").repla
 export const EASE_DIRECTIVE =
   "This overrides the follow-up rules above for your next reply only, and replaces any earlier directive. The candidate got flustered on the current story (nervous, or their mind went blank). Don't ask anything more about that story and don't ask for the missing detail again. Say one brief, kind line about the situation, not about their performance, like \"No pressure.\", then ask an easier, open question about a different part of their experience, one they can answer from memory.";
 
+/** The one-turn instruction when a retry is done: the app closes right after this reply (RETRY_CLOSING_LINE). */
+export const RETRY_DONE_DIRECTIVE =
+  'This overrides the follow-up rules above for your next reply only, and replaces any earlier directive. The retry is done. Give one short, neutral acknowledgment with no praise, like "Got it, thanks.", and nothing else. Don\'t ask a question in this reply.';
+
 /** Said right after the interviewer's reply if it pressed a flustered candidate again: an easier way into the same story. */
 export const EASE_LINE = "Actually, let's leave that detail there. No pressure, that happens to everyone. What part of it do you remember best?";
 
@@ -350,7 +354,7 @@ export function moveOnLine(action: Action): MoveOnLineId | null {
  * rebuilds the Action and words the directive itself (actionFromSpec, directiveFor).
  */
 export type SteerSpec = {
-  action: "practice" | "topic" | "revisit" | "any" | "checkIn";
+  action: "practice" | "topic" | "revisit" | "any" | "checkIn" | "retryDone";
   /** Practice question or resume topic index; for a revisit, the topic it's about, if any. */
   index?: number;
   /** For a revisit: what stayed vague, from gradeAnswer's fixed list. */
@@ -546,10 +550,12 @@ export class InterviewController {
       if (action.kind !== "move_on") return null;
     }
     if (this.o.retry && action.kind !== "dig" && action.kind !== "none") {
-      // A retry is one answer: moving off it means it's done.
+      // A retry is one answer: moving off it means it's done. No new question in this
+      // reply; the app closes right after it.
       this.closeDue = true;
       this.log.push({ line: this.lines, event: `retry done: ${action.reason}` });
-      return null;
+      const n = ++this.directives;
+      return { directive: `DIRECTIVE ${n}. ${RETRY_DONE_DIRECTIVE}`, spec: { action: "retryDone", n } };
     }
     this.expected = action;
     this.directed = true;
