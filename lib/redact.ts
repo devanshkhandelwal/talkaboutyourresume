@@ -60,8 +60,14 @@ export function redactContact(text: string): string {
     .join("\n");
 }
 
-/** "Jordan A. Lee" → "Jordan". The interviewer only needs a first name. */
+const TITLE = /^(dr|mr|mrs|ms|mx|miss|prof|professor)\.?$/i;
+
+/** "Jordan A. Lee", "Dr. Jordan Lee" or "Lee, Jordan" → "Jordan". The interviewer only needs a first name. */
 export function firstName(name: string | null | undefined): string | null {
-  const first = String(name ?? "").trim().split(/\s+/)[0];
-  return first ? first.slice(0, 40) : null;
+  let s = String(name ?? "").trim();
+  // "Last, First Middle": the given names come after the comma.
+  const comma = s.indexOf(",");
+  if (comma > 0 && s.slice(comma + 1).trim()) s = s.slice(comma + 1).trim();
+  const words = s.split(/\s+/).filter((w) => w && !TITLE.test(w));
+  return words[0] ? words[0].slice(0, 40) : null;
 }
