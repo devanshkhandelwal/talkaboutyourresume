@@ -131,6 +131,8 @@ export class InterviewAgent {
   private wellbeingTimers: ReturnType<typeof setTimeout>[] = [];
   /** What the wellbeing exit says: CRISIS_LINE, or a short line if the interviewer already gave the resources. */
   private wellbeingLine = CRISIS_LINE;
+  /** A line the app sent (InjectAgentMessage) that hasn't finished playing or been refused yet. */
+  private injecting = false;
 
   constructor(private events: AgentEvents) {}
 
@@ -300,11 +302,15 @@ export class InterviewAgent {
   /** Switch when it won't cut anyone off: the interviewer had the last word and finished. */
   private trySwitch() {
     if (!this.nextReady || this.ended) return;
+    // Not while a line the app sent (the close, CRISIS_LINE) is on its way: closing the
+    // old connection would drop it. Not during the wellbeing exit at all.
     const quiet =
       !this.agentSpeaking &&
       !this.agentThinking &&
       this.userTurnStartedAt === null &&
       !this.pendingClose &&
+      !this.injecting &&
+      this.wellbeing === "off" &&
       this.history.at(-1)?.role === "assistant";
     if (quiet) this.switchToNext();
     else this.rolloverTimers.push(setTimeout(() => this.trySwitch(), 500));
@@ -478,6 +484,7 @@ export class InterviewAgent {
           this.agentSpeaking = false;
           this.agentThinking = false;
           this.userSpokeSinceAgent = false;
+          this.injecting = false;
           if (!this.ended) this.events.onStatus(this.muted ? "muted" : "listening");
           // The wellbeing exit: CRISIS_LINE has played, so hang up; or say it now.
           if (this.wellbeing === "said") this.wellbeingTimers.push(setTimeout(() => this.endWellbeing(), 600));
@@ -494,6 +501,7 @@ export class InterviewAgent {
         break;
       }
       case "InjectionRefused":
+        this.injecting = false;
         // Someone was talking; try the close again at the next pause.
         if (this.wellbeing === "sent") {
           // CRISIS_LINE must be said: try again shortly, as well as at the next pause.
@@ -726,8 +734,15 @@ export class InterviewAgent {
    */
   say(id: AppLineId) {
     if (this.wellbeing !== "off") return;
+    this.injecting = true;
     if (this.conn?.kind === "relay") this.sendJson({ type: "RelaySay", id });
-    else this.sendJson({ type: "InjectAgentMessage", message: APP_LINES[id] });
+    else this.inject(APP_LINES[id]);
+  }
+
+  /** Direct mode: a line for the interviewer to say word for word. */
+  private inject(message: string) {
+    this.injecting = true;
+    this.sendJson({ type: "InjectAgentMessage", message });
   }
 
   /**
@@ -762,7 +777,7 @@ export class InterviewAgent {
 
   /** The one place the wellbeing line goes out, so how it's sent can change on its own. */
   private sendWellbeingLine(line: string) {
-    this.sendJson({ type: "InjectAgentMessage", message: line });
+    this.inject(line);
   }
 
   private endWellbeing() {
