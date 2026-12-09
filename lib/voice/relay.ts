@@ -157,8 +157,8 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   const pending: { data: RawData; isBinary: boolean }[] = [];
   let upstream: WebSocket | null = null;
   let startMsg: RelayStart | null = null;
-  /** False on a later part until its first RelaySteer has caught up on the session store. */
-  let synced = false;
+  /** A later part catching up on the session store (catchUp), once; settled for part 0. */
+  let caughtUp: Promise<void> | null = null;
   let resolveStart: (() => void) | null = null;
   const started = new Promise<void>((r) => (resolveStart = r));
 
@@ -237,7 +237,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
       if (isAppLineId(msg.id)) upstream.send(JSON.stringify({ type: "InjectAgentMessage", message: APP_LINES[msg.id] }));
       return;
     }
-    if (msg.type === "RelayPrompt") return addPrompt(msg.id, msg.profile, msg.signature);
+    if (msg.type === "RelayPrompt") return void addPrompt(msg.id, msg.profile, msg.signature);
     if (!msg.type || !allowed.has(msg.type)) return;
     const out = rebuild(msg as Record<string, unknown>);
     if (out) upstream.send(JSON.stringify(out));
@@ -247,18 +247,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   // most one directive, which the server words from the session's own practice
   // questions and resume topics.
   const steer = async (spec: unknown) => {
-    if (!synced) {
-      // A later part's first turn: catch up on what the previous part recorded while
-      // this one warmed up.
-      synced = true;
-      await writes;
-      const [lines, latest] = await Promise.all([readHistory(o.sessionId).catch(() => null), readExtras(o.sessionId).catch(() => null)]);
-      if (lines) history.splice(0, history.length, ...lines);
-      if (latest) {
-        Object.assign(extras, latest);
-        appended.splice(0, appended.length, ...additionTexts());
-      }
-    }
+    await catchUp();
     const move = spec ? actionFromSpec(spec, session!.questions ?? [], topics()) : null;
     const directive = move ? directiveFor(move.action, move.n, topics(), { followThrough: move.followThrough }) : null;
     if (closed || upstream?.readyState !== WebSocket.OPEN) return;
@@ -268,8 +257,10 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
 
   // RelayPrompt: each addition once per interview; the resume or "no resume" only for an
   // interview that started without one, and the resume only as /api/resume signed it.
-  const addPrompt = (id: unknown, rawProfile: unknown, signature: unknown) => {
-    if (!isPromptAdditionId(id) || extras.prompts.includes(id) || !upstream) return;
+  const addPrompt = async (id: unknown, rawProfile: unknown, signature: unknown) => {
+    // First what the previous part added, so this one's write doesn't drop it.
+    await catchUp();
+    if (closed || !isPromptAdditionId(id) || extras.prompts.includes(id) || upstream?.readyState !== WebSocket.OPEN) return;
     if (id !== "closing" && (session!.profile || extras.prompts.some((p) => p !== "closing"))) return;
     if (id === "resumeArrived") {
       const profile = cleanProfile(rawProfile);
@@ -281,7 +272,8 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     if (!text) return;
     appended.push(text);
     upstream.send(JSON.stringify({ type: "UpdatePrompt", prompt: text }));
-    void writeExtras(o.sessionId, session!, extras).catch(() => {});
+    const snapshot = structuredClone(extras);
+    writes = writes.then(() => writeExtras(o.sessionId, session!, snapshot)).catch(() => {});
   };
   const additionText = (id: PromptAdditionId): string | null => {
     if (id !== "resumeArrived") return promptAdditionText({ id }, session!.nonce);
@@ -292,6 +284,22 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     const profile = session!.profile ?? extras.profile;
     return profile ? topicsOf(profile) : [];
   };
+  /**
+   * A later part, before its first RelaySteer or RelayPrompt: catch up on what the
+   * previous part recorded while this one warmed up (lines, a resume or the close), so
+   * this part's prompt has them and its own writes don't drop them. Once; both wait on it.
+   */
+  const catchUp = () =>
+    (caughtUp ??= (async () => {
+      await writes;
+      const [lines, latest] = await Promise.all([readHistory(o.sessionId).catch(() => null), readExtras(o.sessionId).catch(() => null)]);
+      if (lines) history.splice(0, history.length, ...lines);
+      // (This part adds nothing before it's caught up: addPrompt waits on it.)
+      if (latest) {
+        Object.assign(extras, latest);
+        appended.splice(0, appended.length, ...additionTexts());
+      }
+    })());
 
   // Every line Deepgram reports goes to the session store, in order, for later parts.
   let writes: Promise<void> = Promise.resolve();
@@ -440,7 +448,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     readExtras(o.sessionId).catch((): SessionExtras => ({ prompts: [] })),
   ]);
   if (closed) return;
-  synced = o.part === 0;
+  if (o.part === 0) caughtUp = Promise.resolve();
   const appended = additionTexts();
   const settings = continuationSettings(session.settings, history, appended, session.nonce);
   // For RelaySteer: the stored think config, without additions or the conversation.
