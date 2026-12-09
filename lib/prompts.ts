@@ -1,3 +1,4 @@
+import { CRISIS_LINE, CRISIS_NEXT_SCREEN_LINE } from "./crisis";
 import { MOVE_ON_LINES } from "./interviewControl";
 import type { Interviewer } from "./interviewers";
 import type { ResumeProfile } from "./types";
@@ -295,6 +296,9 @@ export const APP_LINES = {
   /** The "Give me a moment" button. */
   moment: "Of course, take your time.",
   ...MOVE_ON_LINES,
+  /** The wellbeing exit's resources (lib/crisis.ts), or the short line if the interviewer already gave them. */
+  crisis: CRISIS_LINE,
+  crisisNextScreen: CRISIS_NEXT_SCREEN_LINE,
 } as const;
 export type AppLineId = keyof typeof APP_LINES;
 export const isAppLineId = (v: unknown): v is AppLineId => typeof v === "string" && Object.hasOwn(APP_LINES, v);

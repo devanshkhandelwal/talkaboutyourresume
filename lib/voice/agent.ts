@@ -6,7 +6,6 @@ import { readLevel } from "./level";
 import { AGENT_URL, type EndReason } from "@/lib/agentSettings";
 import type { Steer } from "@/lib/interviewControl";
 import { APP_LINES, appNote, promptAdditionText, thinkPrompt, type AppLineId, type PromptAddition } from "@/lib/prompts";
-import { CRISIS_LINE, CRISIS_NEXT_SCREEN_LINE } from "@/lib/crisis";
 
 export type AgentStatus =
   | "connecting"
@@ -130,7 +129,7 @@ export class InterviewAgent {
   private wellbeing: "off" | "waiting" | "sent" | "said" = "off";
   private wellbeingTimers: ReturnType<typeof setTimeout>[] = [];
   /** What the wellbeing exit says: CRISIS_LINE, or a short line if the interviewer already gave the resources. */
-  private wellbeingLine = CRISIS_LINE;
+  private wellbeingLine: "crisis" | "crisisNextScreen" = "crisis";
   /** A line the app sent (InjectAgentMessage) that hasn't finished playing or been refused yet. */
   private injecting = false;
 
@@ -257,6 +256,7 @@ export class InterviewAgent {
       if (ws !== this.ws) return;
       this.closeVoiceClock();
       // The relay ended the interview after end_interview (4410): end it here as well.
+      if (ev.code === 4410 && this.wellbeing !== "off" && !this.ended) return this.endWellbeing();
       if (ev.code === 4410 && this.pendingEnd && !this.ended) {
         const end = this.pendingEnd;
         this.pendingEnd = null;
@@ -429,7 +429,7 @@ export class InterviewAgent {
           else this.sendThink(null);
         }
         // The wellbeing line is being said: whatever refusals arrive from here aren't about it.
-        if (msg.role === "assistant" && (msg.content === CRISIS_LINE || msg.content === CRISIS_NEXT_SCREEN_LINE) && this.wellbeing !== "off") this.wellbeing = "said";
+        if (msg.role === "assistant" && (msg.content === APP_LINES.crisis || msg.content === APP_LINES.crisisNextScreen) && this.wellbeing !== "off") this.wellbeing = "said";
         if (msg.role && msg.content) {
           const line: TranscriptLine = { role: msg.role, content: msg.content };
           this.history.push({ role: msg.role, content: msg.content });
@@ -737,15 +737,14 @@ export class InterviewAgent {
    */
   say(id: AppLineId) {
     if (this.wellbeing !== "off") return;
-    this.injecting = true;
-    if (this.conn?.kind === "relay") this.sendJson({ type: "RelaySay", id });
-    else this.inject(APP_LINES[id]);
+    this.inject(id);
   }
 
-  /** Direct mode: a line for the interviewer to say word for word. */
-  private inject(message: string) {
+  /** Sends one of the app's lines: its id through the relay, its text straight to Deepgram. */
+  private inject(id: AppLineId) {
     this.injecting = true;
-    this.sendJson({ type: "InjectAgentMessage", message });
+    if (this.conn?.kind === "relay") this.sendJson({ type: "RelaySay", id });
+    else this.sendJson({ type: "InjectAgentMessage", message: APP_LINES[id] });
   }
 
   /**
@@ -758,7 +757,7 @@ export class InterviewAgent {
    * a short line pointing to the next screen is said instead, if it's not too late.
    */
   wellbeingExit(resourcesGiven = false) {
-    if (resourcesGiven && (this.wellbeing === "off" || this.wellbeing === "waiting")) this.wellbeingLine = CRISIS_NEXT_SCREEN_LINE;
+    if (resourcesGiven && (this.wellbeing === "off" || this.wellbeing === "waiting")) this.wellbeingLine = "crisisNextScreen";
     if (this.wellbeing !== "off" || this.ended) return;
     this.wellbeing = "waiting";
     this.pendingClose = this.lastClose = null;
@@ -779,8 +778,8 @@ export class InterviewAgent {
   }
 
   /** The one place the wellbeing line goes out, so how it's sent can change on its own. */
-  private sendWellbeingLine(line: string) {
-    this.inject(line);
+  private sendWellbeingLine(id: "crisis" | "crisisNextScreen") {
+    this.inject(id);
   }
 
   private endWellbeing() {
