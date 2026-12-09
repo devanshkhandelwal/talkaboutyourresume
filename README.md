@@ -211,7 +211,7 @@ lib/
 components/               UI pieces: PixelScene, AudioPlayer, ResumeHeatmap, PlannedAnswers, StatsForNerds, ...
 evals/                    Interviewer evals (simulated candidates, judge, results) and the pause check
 public/mic-processor.js   AudioWorklet: mic → 16 kHz PCM
-middleware.ts             Clerk session (pass-through without keys)
+middleware.ts             Blocks cross-site API writes (lib/requestGuard.ts), then the Clerk session
 ```
 
 ## Costs

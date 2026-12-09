@@ -1,11 +1,15 @@
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { clerkMiddleware } from "@clerk/nextjs/server";
 import { authEnabled } from "@/lib/authConfig";
+import { checkApiRequest } from "@/lib/requestGuard";
 
-// Makes the signed-in user (if any) available to pages and API routes. Nothing is
+// Blocks cross-site POST/PUT/PATCH/DELETE to the API (lib/requestGuard.ts), then
+// makes the signed-in user (if any) available to pages and API routes. Nothing is
 // locked behind sign-in: accounts are optional, and routes check auth themselves.
-// Without Clerk keys this is a pass-through.
-export default authEnabled ? clerkMiddleware() : () => NextResponse.next();
+// Without Clerk keys only the API check runs.
+export default authEnabled
+  ? clerkMiddleware((_auth, req) => checkApiRequest(req) ?? undefined)
+  : (req: NextRequest) => checkApiRequest(req) ?? NextResponse.next();
 
 export const config = {
   matcher: [
