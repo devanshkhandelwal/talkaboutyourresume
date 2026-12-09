@@ -67,9 +67,10 @@ export async function POST(req: NextRequest) {
   let profile: ResumeProfile | null = null;
   if (body.profile != null) {
     profile = cleanProfile(body.profile);
-    if (!profile) return NextResponse.json({ error: "Upload your resume first." }, { status: 400 });
+    if (!profile) return NextResponse.json({ error: "Upload your resume first.", code: "resume_stale" }, { status: 400 });
     if (!verifyProfile(profile, body.profileSignature)) {
-      return NextResponse.json({ error: "Please upload your resume again." }, { status: 400 });
+      // Also a resume read before signing was turned on: the lobby offers a fresh upload.
+      return NextResponse.json({ error: "Your resume needs to be uploaded again before the interview.", code: "resume_stale" }, { status: 400 });
     }
   }
   if (!INTERVIEWERS.some((i) => i.id === body.interviewerId)) {

@@ -38,6 +38,8 @@ export default function InterviewPage() {
   const [phase, setPhase] = useState<Phase>("lobby");
   const [status, setStatus] = useState<AgentStatus>("connecting");
   const [error, setError] = useState<string | null>(null);
+  /** The saved resume was refused (edited, or read before profiles were signed): offer a fresh upload. */
+  const [reupload, setReupload] = useState(false);
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [muted, setMuted] = useState(false);
   const [captions, setCaptions] = useState(false);
@@ -243,6 +245,10 @@ export default function InterviewPage() {
       const data = await res.json();
       // Left the page while the session was being set up: don't open the mic or a voice session.
       if (unmounted.current) return;
+      if (!res.ok && data.code === "resume_stale") {
+        store.clearProfile();
+        setReupload(true);
+      }
       if (!res.ok) throw new Error(data.error || "Couldn't start the interview.");
       // Practice questions the server left out (lib/screen.ts); the rest go ahead.
       if (typeof data.questionsDropped === "string") setError(data.questionsDropped);
@@ -538,6 +544,11 @@ export default function InterviewPage() {
           <p className="error" role="alert" style={{ margin: 0, maxWidth: 560 }}>
             {error}
           </p>
+        )}
+        {reupload && phase === "lobby" && (
+          <Link href="/" className="btn btn-light btn-sm">
+            Upload your resume again
+          </Link>
         )}
 
         {phase === "live" && (
