@@ -38,6 +38,8 @@ async function firstTime(key: string, ttl: number): Promise<boolean> {
 
 export async function GET(req: NextRequest) {
   if (!authorized(req)) return NextResponse.json({ error: "Not found." }, { status: 404 });
+  // Production only: a preview shares the Deepgram account and would repeat every alert.
+  if (process.env.VERCEL_ENV !== "production") return new NextResponse(null, { status: 204 });
 
   const w = await checkVoiceUsage(1);
   const alerts: string[] = [];

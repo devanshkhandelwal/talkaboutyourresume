@@ -145,7 +145,7 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | No | Google sign-in and profiles (added by the Clerk integration) |
 | `CLERK_WEBHOOK_SIGNING_SECRET` | No | Deletes saved interviews when an account is deleted |
 | `DATABASE_URL` | No | Saved interviews (added by the Neon integration) |
-| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | On Vercel | Limits, budget, usage counts, waitlist, and the voice relay. Vercel deployments (Production and Preview) only run interviews through the relay, which needs Redis; without it they refuse interviews, resume reads and feedback (503). Locally it's optional. The Vercel integration's `*_KV_REST_API_URL` / `_TOKEN` names also work |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | On Vercel | Limits, budget, usage counts, waitlist, and the voice relay. Vercel deployments (Production and Preview) only run interviews through the relay, which needs Redis; without it they refuse interviews, resume reads and feedback (503). Locally (`next dev` or `next start`) it's optional and nothing is limited. The Vercel integration's `*_KV_REST_API_URL` / `_TOKEN` names also work |
 | `VOICE_RELAY` | No | Locally: `1` sends every interview through the voice relay (needs Redis and `vercel dev`), `0` never. Ignored on Vercel, which always uses the relay |
 | `ALLOW_DIRECT_VOICE` | No | Emergency only: `1` lets Vercel deployments hand the browser a Deepgram token instead of using the relay |
 | `ADMIN_USER_IDS` | No | Clerk user ids allowed to open `/stats` |

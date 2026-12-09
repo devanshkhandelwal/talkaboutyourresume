@@ -1,9 +1,9 @@
 import { createHmac } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 
-// Upstash Redis over its REST API (no SDK needed). Optional in development:
-// without it, limits are skipped and emails are only logged. Required in
-// production, where the routes that cost money refuse to run without it.
+// Upstash Redis over its REST API (no SDK needed). Optional locally: without it,
+// limits are skipped and emails are only logged. Required on Vercel (production
+// and previews), where the routes that cost money refuse to run without it.
 // Upstash's own names, or the KV_REST_API_* names Vercel's Upstash integration
 // adds, which carry whatever prefix was picked when connecting (e.g. STORAGE_).
 function upstashEnv(part: "URL" | "TOKEN"): string | undefined {
@@ -18,17 +18,18 @@ const TOKEN = upstashEnv("TOKEN");
 export const redisEnabled = Boolean(URL_ && TOKEN);
 
 /**
- * Production without Redis would mean no limits and no budget at all, so the
- * routes that cost money (session, resume, feedback) answer 503 instead.
- * Development (`next dev`) still runs without it.
+ * A deployment without Redis would mean no limits and no budget at all, so on
+ * Vercel (production and previews, which spend the same keys) the routes that cost
+ * money (session, resume, feedback) answer 503 instead. Locally, `next dev` and
+ * `next start` still run without it.
  */
-const redisRequired = process.env.NODE_ENV === "production";
+const redisRequired = process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview";
 if (redisRequired && !redisEnabled) console.error("[limits] Upstash Redis isn't configured: interviews, resume reads and feedback are switched off.");
 
 /** Thrown when a limit can't be checked. The money routes treat it as "busy", never as "no limit". */
 export class LimitsUnavailable extends Error {}
 
-/** True if limits can be counted; false in development without Redis (no limits); throws in production without it. */
+/** True if limits can be counted; false locally without Redis (no limits); throws on Vercel without it. */
 export function limitsOn(): boolean {
   if (redisEnabled) return true;
   if (redisRequired) throw new LimitsUnavailable("Upstash Redis isn't configured");
@@ -179,7 +180,7 @@ const DAILY = {
 
 /**
  * Counts one use of `kind` today; true while it's within the limit.
- * Throws if Redis is down, slow, or (in production) not configured.
+ * Throws if Redis is down, slow, or (on Vercel) not configured.
  */
 async function takeDaily(kind: keyof typeof DAILY, who: Quotee, key = `${kind}:${easternDay()}:${who.key}`): Promise<boolean> {
   if (!limitsOn()) return true;
