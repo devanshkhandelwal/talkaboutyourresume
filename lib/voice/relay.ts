@@ -63,8 +63,9 @@ const MAX_START_FRAME = 1024 * 1024;
 /** What may wait for Deepgram to connect. */
 const MAX_PENDING = 200;
 const MAX_PENDING_BYTES = 256 * 1024;
-/** Dropped frames before the connection is closed. */
+/** Frames over the rate or size limits within DROP_WINDOW_MS before the connection is closed. */
 const MAX_DROPPED = 100;
+const DROP_WINDOW_MS = 10_000;
 const MAX_HISTORY = 80;
 const MAX_HISTORY_CHARS = 60_000;
 const START_TIMEOUT_MS = 10_000;
@@ -135,11 +136,24 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   const takeText = tokenBucket(TEXT_PER_S, TEXT_BURST);
   const takeAudio = tokenBucket(AUDIO_BYTES_PER_S, AUDIO_BURST_BYTES);
   let dropped = 0;
+  let droppedSince = 0;
+  let loggedDrop = false;
   let pendingBytes = 0;
-  /** Drops a frame over a limit; closes the connection if it keeps happening. */
+  /**
+   * Drops a frame over a limit; closes the connection if it keeps happening (more
+   * than MAX_DROPPED in a window). A full queue only drops: a browser catching up
+   * after a network stall isn't abusing anything.
+   */
   const drop = (why: string) => {
-    if (++dropped === 1) log("dropping frames", { session: o.sessionId.slice(0, 8), part: o.part, why });
-    if (dropped > MAX_DROPPED) {
+    if (!loggedDrop) log("dropping frames", { session: o.sessionId.slice(0, 8), part: o.part, why });
+    loggedDrop = true;
+    if (why === "queue") return;
+    const now = Date.now();
+    if (now - droppedSince > DROP_WINDOW_MS) {
+      dropped = 0;
+      droppedSince = now;
+    }
+    if (++dropped > MAX_DROPPED) {
       log("too much from the browser; closing", { session: o.sessionId.slice(0, 8), part: o.part, why });
       shutdown(RELAY_CLOSE.tooMuch, "Too much data.");
     }
