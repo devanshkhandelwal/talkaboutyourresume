@@ -168,7 +168,8 @@ export async function POST(req: NextRequest) {
 
   let voice: { kind: "relay"; sessionId: string } | { kind: "direct"; token: string; settings: typeof settings; nonce: string };
   if (relayMode(body.relay === true)) {
-    const sessionId = crypto.randomUUID();
+    // The interview's own id, so a release can end the relay session (voice:{id}) too.
+    const sessionId = interviewId;
     try {
       // The relay words its notes to the interviewer from these, not from the browser.
       await createVoiceSession(sessionId, { settings, startedAt: Date.now(), maxMs: sessionMinutes * 60_000, profile, questions: mode === "resume" ? [] : questions, mode, nonce });

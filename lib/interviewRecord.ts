@@ -39,6 +39,12 @@ export async function getInterview(id: string): Promise<InterviewRecord | null> 
   return typeof raw === "string" ? (JSON.parse(raw) as InterviewRecord) : null;
 }
 
+/** True once the interview's slot was given back: it didn't happen, so it gets no report. */
+export async function isReleased(id: string): Promise<boolean> {
+  if (!redisEnabled) return false;
+  return (await redis(["GET", `${recordKey(id)}:released`])) !== null;
+}
+
 export type ReleaseResult = "released" | "not_found" | "not_yours" | "too_late" | "already" | "too_many";
 
 /** Gives an interview's daily slot and budget back, once, within RELEASE_WINDOW_MS of its start. */
@@ -51,6 +57,9 @@ export async function releaseInterview(id: string, who: Quotee, now = Date.now()
   if (now - r.startedAt > RELEASE_WINDOW_MS) return "too_late";
   const first = await redis(["SET", `${recordKey(id)}:released`, "1", "NX", "EX", RECORD_SECONDS]);
   if (first !== "OK") return "already";
+  // A released interview is over: the relay refuses it once its session (lib/voice/sessions.ts,
+  // which uses the interview id) is gone. A direct-mode token can't be revoked; the cap below bounds that.
+  await redis(["DEL", `voice:${id}`]);
   if ((await incrWithTtl(`releases:${r.quotaKey}`, RECORD_SECONDS)) > RELEASES_PER_DAY) return "too_many";
   await giveBackDaily(r.quotaKey);
   // Nothing was spent: settle the reservation at zero (a no-op if it was already settled).

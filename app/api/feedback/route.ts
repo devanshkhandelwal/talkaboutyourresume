@@ -3,7 +3,7 @@ import { askJson, MODELS } from "@/lib/claude";
 import { busyResponse, giveBackDaily, incrWithTtl, limitsOn, takeDailyFeedback, trackEvent } from "@/lib/limits";
 import { quoteeFor, signInRefusal } from "@/lib/quota";
 import { capacityResponse, recordClaudeSpend, underBudget } from "@/lib/budget";
-import { getInterview, isInterviewId } from "@/lib/interviewRecord";
+import { getInterview, isInterviewId, isReleased } from "@/lib/interviewRecord";
 import type { ClaudeUsage, FeedbackReport, PlanComparison, PlannedAnswer, TranscriptLine } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -186,6 +186,10 @@ export async function POST(req: NextRequest) {
     if (limitsOn()) {
       if (!triesKey || !(await getInterview(body.interviewId as string))) {
         return NextResponse.json({ error: "We couldn't find this interview, so we can't review it. Start a new one?" }, { status: 400 });
+      }
+      // Its slot was given back (the mic or connection failed at the start): it didn't happen.
+      if (await isReleased(body.interviewId as string)) {
+        return NextResponse.json({ error: "This interview didn't get going, so there's nothing to review. Start a new one?" }, { status: 400 });
       }
       holdingTry = true;
       if ((await incrWithTtl(triesKey, 60 * 60 * 26)) > FEEDBACK_PER_INTERVIEW) {
