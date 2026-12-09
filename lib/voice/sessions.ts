@@ -15,7 +15,8 @@ export type VoiceSession = {
 export const GRACE_MS = 90_000;
 
 const key = (id: string) => `voice:${id}`;
-const latestKey = (id: string) => `voice:${id}:latest`;
+/** Which connection holds the interview: a hash of part, conn, and during a handover prev/prevAt. */
+const leaseKey = (id: string) => `voice:${id}:lease`;
 
 // Redis in production. Without it (local development and the relay test), a
 // process-local map: fine for one server process, which is why relayAvailable()
@@ -47,20 +48,96 @@ export async function getVoiceSession(id: string): Promise<VoiceSession | null> 
 /** When the interview must be over, relay connections included. */
 export const sessionDeadline = (s: VoiceSession) => s.startedAt + s.maxMs + GRACE_MS;
 
-/**
- * Records that connection `part` of an interview has opened. Returns false for a
- * part older than the newest one seen (a stale or replayed connection).
- */
-export async function claimPart(id: string, part: number): Promise<boolean> {
-  const latest = Number((await kvGet(latestKey(id))) ?? -1);
-  if (part < latest) return false;
-  await kvSet(latestKey(id), String(part), 60 * 60);
+// The connection lease. One interview has one live relay connection, plus the one
+// it's handing over to: part 0 only if nothing has claimed the interview, then only
+// the next part (latest + 1), and not while an earlier handover is still finishing.
+// Each claim records the connection's own id, so the replaced one can tell it's
+// been replaced and close. One Lua script per step, so two sockets can't both win.
+
+/** Longest a handover may keep two connections open before another one is allowed. */
+export const HANDOVER_MS = 60_000;
+const LEASE_TTL_S = 60 * 60;
+
+// KEYS[1] lease; ARGV part, conn, now, HANDOVER_MS, ttl. 1 if claimed.
+const CLAIM = `
+local latest = tonumber(redis.call('HGET', KEYS[1], 'part') or '-1')
+if tonumber(ARGV[1]) ~= latest + 1 then return 0 end
+local prevAt = tonumber(redis.call('HGET', KEYS[1], 'prevAt') or '0')
+if prevAt > 0 and tonumber(ARGV[3]) - prevAt < tonumber(ARGV[4]) then return 0 end
+local holder = redis.call('HGET', KEYS[1], 'conn')
+if holder then redis.call('HSET', KEYS[1], 'prev', holder, 'prevAt', ARGV[3]) end
+redis.call('HSET', KEYS[1], 'part', ARGV[1], 'conn', ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[5])
+return 1`;
+
+// KEYS[1] lease; ARGV conn, now, HANDOVER_MS. 1 a replaced connection closed (the
+// handover is done); 2 the new connection failed mid-handover (the old one holds the
+// interview again, so the browser can retry that part); 3 the last connection closed.
+const RELEASE = `
+local holder = redis.call('HGET', KEYS[1], 'conn')
+local prev = redis.call('HGET', KEYS[1], 'prev')
+local prevAt = tonumber(redis.call('HGET', KEYS[1], 'prevAt') or '0')
+if prev == ARGV[1] then redis.call('HDEL', KEYS[1], 'prev', 'prevAt') return 1 end
+if holder ~= ARGV[1] then return 0 end
+if prev and tonumber(ARGV[2]) - prevAt < tonumber(ARGV[3]) then
+  redis.call('HSET', KEYS[1], 'part', tonumber(redis.call('HGET', KEYS[1], 'part')) - 1, 'conn', prev)
+  redis.call('HDEL', KEYS[1], 'prev', 'prevAt')
+  return 2
+end
+return 3`;
+
+type Lease = { part?: string; conn?: string; prev?: string; prevAt?: string };
+// The same steps on the process-local map, for development without Redis.
+const memoryLeases = new Map<string, Lease>();
+function memoryClaim(l: Lease, part: number, conn: string, now: number): boolean {
+  if (part !== Number(l.part ?? -1) + 1) return false;
+  if (Number(l.prevAt ?? 0) > 0 && now - Number(l.prevAt) < HANDOVER_MS) return false;
+  if (l.conn) Object.assign(l, { prev: l.conn, prevAt: String(now) });
+  Object.assign(l, { part: String(part), conn });
   return true;
 }
+function memoryRelease(l: Lease, conn: string, now: number): number {
+  const { prev, prevAt } = l;
+  if (prev === conn) {
+    delete l.prev;
+    delete l.prevAt;
+    return 1;
+  }
+  if (l.conn !== conn) return 0;
+  if (prev && now - Number(prevAt) < HANDOVER_MS) {
+    Object.assign(l, { part: String(Number(l.part) - 1), conn: prev });
+    delete l.prev;
+    delete l.prevAt;
+    return 2;
+  }
+  return 3;
+}
 
-/** The newest connection part opened for an interview. */
-export async function latestPart(id: string): Promise<number> {
-  return Number((await kvGet(latestKey(id))) ?? -1);
+/**
+ * Claims the interview for connection `part`, identified by `conn` (unique per
+ * socket). False for a part that isn't next in line: a stale, replayed or parallel
+ * connection, or a second handover while one is still finishing.
+ */
+export async function claimPart(id: string, part: number, conn: string): Promise<boolean> {
+  const now = Date.now();
+  if (redisEnabled) return Number(await redis(["EVAL", CLAIM, 1, leaseKey(id), part, conn, now, HANDOVER_MS, LEASE_TTL_S])) === 1;
+  const lease = memoryLeases.get(id) ?? {};
+  memoryLeases.set(id, lease);
+  return memoryClaim(lease, part, conn, now);
+}
+
+/** Gives up connection `conn`'s claim when it closes. Returns what that meant (see RELEASE). */
+export async function releasePart(id: string, conn: string): Promise<number> {
+  const now = Date.now();
+  if (redisEnabled) return Number(await redis(["EVAL", RELEASE, 1, leaseKey(id), conn, now, HANDOVER_MS]));
+  const lease = memoryLeases.get(id);
+  return lease ? memoryRelease(lease, conn, now) : 0;
+}
+
+/** Whether connection `conn` still holds the interview (false once a newer part claimed it). */
+export async function holdsLease(id: string, conn: string): Promise<boolean> {
+  if (redisEnabled) return (await redis(["HGET", leaseKey(id), "conn"])) === conn;
+  return memoryLeases.get(id)?.conn === conn;
 }
 
 export const relayAvailable = () => redisEnabled && Boolean(process.env.DEEPGRAM_API_KEY);
