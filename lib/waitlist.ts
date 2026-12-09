@@ -51,9 +51,10 @@ export async function forgetWaitlistEmail(email: string): Promise<void> {
 export async function forgetWaitlistForUser(userId: string): Promise<boolean> {
   if (!redisEnabled) return false;
   const email = await redis(["GET", userKey(userId)]);
-  await redis(["DEL", userKey(userId)]);
   if (typeof email !== "string" || !email) return false;
   await forgetWaitlistEmail(email);
+  // Only now: if removing the email failed, the link is still here for Clerk's retry.
+  await redis(["DEL", userKey(userId)]);
   return true;
 }
 
