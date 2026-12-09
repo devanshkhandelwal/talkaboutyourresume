@@ -107,10 +107,17 @@ const SUPERSEDE_CHECK_MS = 15_000;
  * claimed; closing sooner cut long answers off. HANDOVER_MS in sessions.ts covers this.
  */
 const OVERLAP_MS = 60_000;
-/** After end_interview: how long to wait at least, and at most (longer for a crisis message). */
+/** After end_interview: how long to wait at least, and at most (longer for the wellbeing exit). */
 const END_GRACE_MS = 8_000;
 const END_MAX_MS = 30_000;
-const END_MAX_WELLBEING_MS = 60_000;
+const END_MAX_WELLBEING_MS = 90_000;
+/**
+ * The wellbeing exit: the browser asks for the crisis line (RelaySay) once the model's
+ * reply has played on its side. If it hasn't within this long after that, end as usual.
+ */
+const CRISIS_LINE_WAIT_MS = 15_000;
+/** The wellbeing exit's lines (lib/crisis.ts): the interview ends once one has played. */
+const CRISIS_LINE_IDS: readonly AppLineId[] = ["crisis", "crisisNextScreen"];
 /** After the closing line has played, before closing. */
 const END_AFTER_AUDIO_MS = 2_000;
 /** The interviewer's voice if the Settings don't say: 24 kHz, 16-bit mono (see buildAgentSettings). */
@@ -241,7 +248,9 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "RelaySteer") return void steer(msg.steer);
     if (msg.type === "RelaySay") {
-      if (isAppLineId(msg.id)) upstream.send(JSON.stringify({ type: "InjectAgentMessage", message: APP_LINES[msg.id] }));
+      if (!isAppLineId(msg.id)) return;
+      upstream.send(JSON.stringify({ type: "InjectAgentMessage", message: APP_LINES[msg.id] }));
+      if (CRISIS_LINE_IDS.includes(msg.id)) crisisAsked();
       return;
     }
     if (msg.type === "RelayPrompt") return void addPrompt(msg.id, msg.profile, msg.signature);
@@ -337,7 +346,10 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   // The closing line usually comes before the call (the prompt asks for it), and
   // Deepgram sends audio much faster than it plays, so the relay keeps track of when
   // the browser will have finished playing everything the interviewer said.
-  let ending: { id: string; at: number } | null = null;
+  let ending: { id: string; at: number; wellbeing: boolean } | null = null;
+  // The wellbeing exit's crisis line through this connection: not asked for, asked for
+  // (RelaySay), being said (its text came back), or played (its AgentAudioDone).
+  let crisis: "none" | "asked" | "saying" | "played" = "none";
   // The interviewer's voice as the browser plays it: a queue that started at `start`
   // and holds `bytes` of audio; `active` while a reply is still arriving.
   const voice = { active: false, start: 0, bytes: 0 };
@@ -352,13 +364,21 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   // When to end (endTimer), and at the latest (endCap).
   let endTimer: ReturnType<typeof setTimeout> | undefined;
   let endCap: ReturnType<typeof setTimeout> | undefined;
-  /** Ends once the grace has passed and every line has played, plus a moment. */
+  /**
+   * Ends once the grace has passed and every line has played, plus a moment. For the
+   * wellbeing exit, not before the crisis line has played: the browser asks for it only
+   * after the model's reply has played on its side, so closing on the usual grace would
+   * cut it off. If it never asks, end CRISIS_LINE_WAIT_MS after the reply has played.
+   */
   const tryEnd = () => {
     clearTimeout(endTimer);
     if (closed || !ending) return;
     // A reply is still arriving: AgentAudioDone tries again.
     if (voice.active) return;
-    const wait = Math.max(ending.at + END_GRACE_MS, playsUntil() + END_AFTER_AUDIO_MS) - Date.now();
+    // Asked for or being said: its AgentAudioDone tries again (the cap still applies).
+    if (ending.wellbeing && (crisis === "asked" || crisis === "saying")) return;
+    const after = ending.wellbeing && crisis === "none" ? CRISIS_LINE_WAIT_MS : END_AFTER_AUDIO_MS;
+    const wait = Math.max(ending.at + END_GRACE_MS, playsUntil() + after) - Date.now();
     if (wait <= 0) return void finishEnd();
     endTimer = setTimeout(tryEnd, wait);
     timers.push(endTimer);
@@ -370,9 +390,37 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     ending = null;
     shutdown(RELAY_CLOSE.ended, "The interviewer ended the interview.");
   };
+  /** Starts the end: no new part from here, and a cap on how long it may take. */
+  const startEnding = (id: string, wellbeing: boolean) => {
+    ending = { id, at: Date.now(), wellbeing };
+    // No new part (and no new Deepgram session) while the closing line plays.
+    void setVoiceSessionEnding(o.sessionId, true).catch((err) => log("couldn't mark the session ending", { error: String(err) }));
+    setCap();
+    tryEnd();
+  };
+  const setCap = () => {
+    clearTimeout(endCap);
+    if (!ending) return;
+    endCap = setTimeout(() => void finishEnd(), Math.max(0, ending.at + (ending.wellbeing ? END_MAX_WELLBEING_MS : END_MAX_MS) - Date.now()));
+    timers.push(endCap);
+  };
+  /**
+   * The browser asked for the crisis line: the wellbeing exit, whether the model called
+   * end_interview("wellbeing") or the app's detector started it (lib/crisis.ts). The
+   * interview ends here too once the line has played.
+   */
+  const crisisAsked = () => {
+    if (crisis === "none") crisis = "asked";
+    if (!ending) return startEnding("", true);
+    if (!ending.wellbeing) {
+      ending.wellbeing = true;
+      setCap();
+    }
+    tryEnd();
+  };
   const watchEnd = (raw: string) => {
-    if (!raw.includes("FunctionCall") && !raw.includes("Agent")) return;
-    let msg: { type?: string; functions?: { id?: string; name?: string; arguments?: string; client_side?: boolean }[] };
+    if (!raw.includes("FunctionCall") && !raw.includes("Agent") && !raw.includes("ConversationText")) return;
+    let msg: { type?: string; role?: string; content?: string; functions?: { id?: string; name?: string; arguments?: string; client_side?: boolean }[] };
     try {
       msg = JSON.parse(raw);
     } catch {
@@ -382,28 +430,28 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     if (msg.type === "FunctionCallRequest") {
       for (const f of msg.functions ?? []) if (f?.client_side !== false && f?.id) requested.set(String(f.id), String(f.name));
     }
-    if (msg.type === "AgentStartedSpeaking") voice.active = true;
+    if (msg.type === "ConversationText") {
+      // The crisis line's text: it's being said now.
+      if (crisis === "asked" && msg.role === "assistant" && CRISIS_LINE_IDS.some((id) => APP_LINES[id] === msg.content)) crisis = "saying";
+    } else if (msg.type === "AgentStartedSpeaking") voice.active = true;
     else if (msg.type === "AgentAudioDone") {
       voice.active = false;
+      if (crisis === "saying") crisis = "played";
       tryEnd();
     } else if (msg.type === "FunctionCallRequest" && !ending) {
       const call = msg.functions?.find((f) => f?.name === "end_interview");
       if (!call) return;
-      ending = { id: String(call.id), at: Date.now() };
-      // No new part (and no new Deepgram session) while the closing line plays.
-      void setVoiceSessionEnding(o.sessionId, true).catch((err) => log("couldn't mark the session ending", { error: String(err) }));
-      tryEnd();
-      // A crisis message (reason "wellbeing") may be long: give it longer.
+      // The wellbeing exit (reason "wellbeing") waits for the app's crisis line, and may take longer.
       let reason: unknown;
       try {
         reason = JSON.parse(call.arguments ?? "{}")?.reason;
       } catch {
-        // keep the shorter cap
+        // not the wellbeing exit
       }
-      endCap = setTimeout(() => void finishEnd(), reason === "wellbeing" ? END_MAX_WELLBEING_MS : END_MAX_MS);
-      timers.push(endCap);
-    } else if (msg.type === "FunctionCallCancelled" && ending && msg.functions?.some((f) => String(f?.id) === ending!.id)) {
-      // The candidate kept talking before their turn was confirmed: the call is void.
+      startEnding(String(call.id), reason === "wellbeing" || crisis !== "none");
+    } else if (msg.type === "FunctionCallCancelled" && ending && crisis === "none" && msg.functions?.some((f) => String(f?.id) === ending!.id)) {
+      // The candidate kept talking before their turn was confirmed: the call is void. (Not
+      // once the crisis line is asked for: the browser's wellbeing exit latches.)
       ending = null;
       clearTimeout(endTimer);
       clearTimeout(endCap);
