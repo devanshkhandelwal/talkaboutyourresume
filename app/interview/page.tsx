@@ -9,8 +9,9 @@ import { MicLevel } from "@/components/MicLevel";
 import { costLedger } from "@/lib/cost";
 import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
-import { DEFAULT_POLICY, InterviewController, topicsOf } from "@/lib/interviewControl";
-import { CLOSING_LINE, GOODBYE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
+import { DEFAULT_POLICY, InterviewController, RETRY_POLICY, topicsOf } from "@/lib/interviewControl";
+import { crisisLevel, isCrisisReply } from "@/lib/crisis";
+import { CLOSING_LINE, GOODBYE, RETRY_CLOSING_LINE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
 import { store } from "@/lib/store";
 import { InterviewAgent, type AgentStatus } from "@/lib/voice/agent";
@@ -63,6 +64,10 @@ export default function InterviewPage() {
   /** Interviewer replies since the closing line, or null before it's been said. */
   const repliesAfterClose = useRef<number | null>(null);
   const saidGoodbye = useRef(false);
+  /** The candidate may be in crisis: the app is saying CRISIS_LINE and ending (lib/crisis.ts). */
+  const wellbeing = useRef(false);
+  /** The candidate said something that may or may not be a crisis: check in on their next turn. */
+  const checkIn = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const camStream = useRef<MediaStream | null>(null);
   const micCheckRef = useRef<MicCheck | null>(null);
@@ -94,7 +99,7 @@ export default function InterviewPage() {
   // carries it over its hand-offs).
   useEffect(() => {
     const agent = agentRef.current;
-    if (phase !== "live" || !agent || resumeInPrompt.current !== "waiting" || wrapping.current) return;
+    if (phase !== "live" || !agent || resumeInPrompt.current !== "waiting" || wrapping.current || wellbeing.current) return;
     const ready = store.getProfile();
     if (ready) {
       resumeInPrompt.current = "yes";
@@ -255,30 +260,53 @@ export default function InterviewPage() {
       const practice: string[] = Array.isArray(data.questions) ? data.questions.filter((q: unknown): q is string => typeof q === "string") : [];
 
       // The app decides when to move on and the model words it (lib/interviewControl.ts).
-      // Not for a retry, which digs into one answer on purpose.
+      // A retry digs into its one answer, at most two follow-ups, then closes.
       const persona = getInterviewer(interviewerId);
-      const controller = retryTopic
-        ? null
-        : new InterviewController({
-            policy: persona.followUps ?? DEFAULT_POLICY,
-            // The ones the interviewer's prompt has, as the server screened them.
-            practice,
-            topics: mode === "general" || !ready ? [] : topicsOf(ready),
-            // The last five minutes: time to come back to an answer that stayed vague.
-            nearEnd: () => maxMsRef.current > 0 && Date.now() - startedAt.current > maxMsRef.current - 5 * 60_000,
-          });
+      const controller = new InterviewController(
+        retryTopic
+          ? { policy: RETRY_POLICY, practice: [], topics: [], retry: true }
+          : {
+              policy: persona.followUps ?? DEFAULT_POLICY,
+              // The ones the interviewer's prompt has, as the server screened them.
+              practice,
+              topics: mode === "general" || !ready ? [] : topicsOf(ready),
+              // The last five minutes: time to come back to an answer that stayed vague.
+              nearEnd: () => maxMsRef.current > 0 && Date.now() - startedAt.current > maxMsRef.current - 5 * 60_000,
+            },
+      );
 
       controllerRef.current = controller;
       const agent = new InterviewAgent({
         onStatus: setStatus,
         onTurnStart: () => {
+          if (wellbeing.current) return;
+          // Too late for the reply already underway when it was said, so the next one checks in.
+          if (checkIn.current && controller) {
+            checkIn.current = false;
+            agentRef.current?.steer(controller.checkIn());
+            return;
+          }
           if (wrapping.current || !controller) return;
           const steer = controller.beforeAnswer();
           if (steer) agentRef.current?.steer(steer);
+          // A retry that's done (follow-ups spent, or they got flustered): the directive keeps this
+          // reply to an acknowledgment, then the app closes instead of digging on.
+          if (controller.closeDue) {
+            wrapping.current = true;
+            agentRef.current?.closeAtNextPause({ id: "closing" }, "retryClosing");
+          }
         },
         onLine: (line) => {
           linesRef.current = [...linesRef.current, line];
           setLines(linesRef.current);
+          // Checked in code on every line, not left to the model (see lib/crisis.ts): a clear
+          // statement stops the interview, ambiguous wording gets a check-in. The interviewer's
+          // own crisis reply stops it too, before its end_interview arrives (or is cancelled):
+          // its "take care" isn't a goodbye, and no move-on line follows it.
+          const level = line.role === "user" ? crisisLevel(line.content) : isCrisisReply(line.content) ? "high" : null;
+          if (level === "high") agentRef.current?.wellbeingExit(line.role === "assistant");
+          else if (level === "check") checkIn.current = true;
+          if (wellbeing.current) return;
           // A silence nudge isn't a reply: keep it out of the controller and the close.
           if (line.role === "assistant" && silenceLines.has(line.content)) return;
           if (controller && !wrapping.current) {
@@ -292,7 +320,7 @@ export default function InterviewPage() {
           if (GOODBYE.test(line.content)) {
             saidGoodbye.current = true;
             timers.current.push(setTimeout(() => finishRef.current(), 5000));
-          } else if (line.content === CLOSING_LINE) {
+          } else if (line.content === CLOSING_LINE || line.content === RETRY_CLOSING_LINE) {
             repliesAfterClose.current = 0;
           } else if (repliesAfterClose.current !== null && ++repliesAfterClose.current >= 2) {
             // Still no goodbye two replies after asking for their questions: say it for them.
@@ -302,8 +330,17 @@ export default function InterviewPage() {
         onError: (msg) => setError(msg),
         onVoiceTime: (ms) => costLedger.addVoiceMs(ms),
         onInterviewerEnded: (reason) => {
-          endedByRef.current = { by: "interviewer", reason };
+          endedByRef.current = { by: "interviewer", reason: wellbeing.current ? "wellbeing" : reason };
           finishRef.current();
+        },
+        // Latches: whatever ends the call from here (the agent, the End button), it's a wellbeing exit.
+        onWellbeing: () => {
+          wellbeing.current = true;
+          endedByRef.current = { by: "interviewer", reason: "wellbeing" };
+          controller?.stop();
+          // No close, goodbye or time-up from here; the agent ends the call after CRISIS_LINE.
+          timers.current.forEach(clearTimeout);
+          timers.current = [];
         },
         onSilenceEnd: () => {
           endedByRef.current = { by: "interviewer", reason: "inactive" };
@@ -328,6 +365,8 @@ export default function InterviewPage() {
       maxMsRef.current = maxMs;
       timers.current.push(
         setTimeout(() => {
+          // A retry may have closed already (controller.closeDue).
+          if (wrapping.current) return;
           wrapping.current = true;
           // The app, not the model, decides when to close (see CLOSING_LINE in lib/prompts.ts).
           agent.closeAtNextPause({ id: "closing" }, "closing");
