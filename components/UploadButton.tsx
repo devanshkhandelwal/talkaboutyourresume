@@ -12,7 +12,12 @@ export async function uploadResume(file: File): Promise<UploadedResume> {
   form.append("file", file);
   const res = await fetch("/api/resume", { method: "POST", body: form });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || "Upload failed. Please try again.");
+  if (!res.ok) {
+    const err = new Error(data.error || "Upload failed. Please try again.");
+    // The server wants the person signed in (or with an allowed email) first.
+    if (data.signIn === true) Object.assign(err, { signIn: true });
+    throw err;
+  }
   const { usage, resumeText, signature, ...profile } = data as ResumeProfile & { signature?: string; usage?: ClaudeUsage; resumeText?: string };
   return { profile, signature, usage, resumeText };
 }
@@ -83,7 +88,7 @@ export function UploadButton({
       </label>
       <input id={id} type="file" accept=".pdf,.docx" className="visually-hidden" onChange={onFile} disabled={busy} />
       <p style={{ margin: "10px 0 0", fontSize: 14, color: variant === "dark" ? "var(--upload-hint, var(--ink-3))" : "var(--inv-ink-3)" }}>
-        PDF or DOCX, up to 5 MB. No account needed.
+        PDF or DOCX, up to 4 MB. No account needed.
       </p>
       {error && (
         <p className="error" role="alert" style={{ marginTop: 12, maxWidth: 480 }}>

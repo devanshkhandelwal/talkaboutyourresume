@@ -1,6 +1,7 @@
 "use client";
 
 import { COST_RATES } from "./config";
+import { claudeCost } from "./pricing";
 import type { ClaudeUsage } from "./types";
 
 // Running cost of one interview, kept in this tab's sessionStorage like the rest of
@@ -75,18 +76,6 @@ export const costLedger = {
 
 export function voiceCost(ms: number): number {
   return (ms / 60_000) * COST_RATES.deepgramVoicePerMinute;
-}
-
-export function claudeCost(u: ClaudeUsage): number {
-  const table = COST_RATES.claudePerMillionTokens;
-  const r = table[u.model] ?? table[COST_RATES.claudeFallbackModel];
-  return (
-    (u.input_tokens * r.input +
-      u.output_tokens * r.output +
-      (u.cache_creation_input_tokens ?? 0) * r.cacheWrite +
-      (u.cache_read_input_tokens ?? 0) * r.cacheRead) /
-    1_000_000
-  );
 }
 
 export function costBreakdown(l: CostLedger, liveVoiceMs = 0) {

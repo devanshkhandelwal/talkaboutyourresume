@@ -82,6 +82,10 @@ export type FeedbackReport = {
 
 export type InterviewSession = {
   interviewerId: string;
+  /** From /api/session; /api/feedback writes a report only for an interview the server started. */
+  interviewId?: string;
+  /** From /api/session: proves this browser started the interview (feedback, release). Never saved to the database. */
+  ownerToken?: string;
   /** If set, this session retries a single answer */
   retryTopic?: string;
   startedAt: number;

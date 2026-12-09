@@ -1,5 +1,6 @@
 import type { RawData, WebSocket as ClientSocket } from "ws";
 import { AGENT_URL } from "@/lib/agentSettings";
+import { markInterviewConnected, settleEndedInterview } from "@/lib/budget";
 import { directiveForSpec, topicsOf, type SteerSpec } from "@/lib/interviewControl";
 import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { APP_LINES, isAppLineId, isPromptAdditionId, promptAdditionText, thinkPrompt, type AppLineId, type PromptAdditionId } from "@/lib/prompts";
@@ -160,10 +161,23 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     if (client.readyState === client.OPEN) client.send(JSON.stringify({ type: "RelayError", code, description }));
     shutdown(code, description.slice(0, 120));
   };
+  /**
+   * The interview is over: swap its budget reservation for the voice time it really
+   * used (lib/budget.ts). Once per interview, whichever part or instance gets here
+   * first; never waits on anything closing and never throws.
+   */
+  const settle = () =>
+    void settleEndedInterview(o.sessionId).then((result) => {
+      if (result === "settled") log("settled the interview's budget", { session: o.sessionId.slice(0, 8), part: o.part });
+    });
   // After this part's last history writes, so the last part's release (which deletes the
   // conversation) isn't followed by a write that brings it back.
   const release = () =>
-    void writes.then(() => releasePart(o.sessionId, conn)).catch((err) => log("couldn't release the lease", { error: String(err) }));
+    void writes
+      .then(() => releasePart(o.sessionId, conn))
+      // 3: the last connection closed, so the interview is over (see releasePart).
+      .then((result) => result === 3 && settle())
+      .catch((err) => log("couldn't release the lease", { error: String(err) }));
 
   // Buffer what the browser sends until Deepgram is ready.
   const pending: { data: RawData; isBinary: boolean }[] = [];
@@ -387,6 +401,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     if (closed || !ending) return;
     log("interviewer ended the interview", { session: o.sessionId.slice(0, 8), part: o.part });
     await writes.then(() => endVoiceSession(o.sessionId)).catch((err) => log("couldn't end the session", { error: String(err) }));
+    settle();
     ending = null;
     shutdown(RELAY_CLOSE.ended, "The interviewer ended the interview.");
   };
@@ -469,7 +484,10 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     resolveStart?.();
     cleanup();
     // The browser hung up after end_interview (as it should): the interview is over.
-    if (ending) void writes.then(() => endVoiceSession(o.sessionId)).catch((err) => log("couldn't end the session", { error: String(err) }));
+    if (ending) {
+      void writes.then(() => endVoiceSession(o.sessionId)).catch((err) => log("couldn't end the session", { error: String(err) }));
+      settle();
+    }
     if (claimed) release();
     const seconds = Math.round((Date.now() - openedAt) / 1000);
     const sorted = [...stats.latencies].sort((a, b) => a - b);
@@ -527,6 +545,8 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   const up = upstream;
   up.onopen = () => {
     if (closed) return up.close(1000);
+    // The voice clock for the budget starts at the interview's first Deepgram connection.
+    void markInterviewConnected(o.sessionId);
     up.send(JSON.stringify(settings));
     pendingBytes = 0;
     for (const m of pending.splice(0)) forward(m.data, m.isBinary);

@@ -1,41 +1,38 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { clientIp, takeDailyResumeRead, trackEvent, trackUpload, type UploadOutcome } from "@/lib/limits";
+import { quoteeFor, signInRefusal } from "@/lib/quota";
+import { capacityResponse, recordClaudeSpend, underBudget } from "@/lib/budget";
+import { busyResponse, takeDailyResumeRead, trackEvent, trackUpload, type UploadOutcome } from "@/lib/limits";
 import { signProfile, signingReady } from "@/lib/profile";
 import { readResume } from "@/lib/resumeReader";
+import { MAX_RESUME_BYTES, MAX_RESUME_CHARS, ResumeFileError, extractResumeText } from "@/lib/resumeText";
 import type { ClaudeUsage, ResumeProfile } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const MAX_BYTES = 5 * 1024 * 1024;
-
-async function extractText(file: File): Promise<string> {
-  const buf = new Uint8Array(await file.arrayBuffer());
-  const name = file.name.toLowerCase();
-  if (name.endsWith(".pdf") || file.type === "application/pdf") {
-    const { extractText: pdfText, getDocumentProxy } = await import("unpdf");
-    const pdf = await getDocumentProxy(buf);
-    const { text } = await pdfText(pdf, { mergePages: true });
-    return text;
-  }
-  if (name.endsWith(".docx")) {
-    const mammoth = await import("mammoth");
-    const { value } = await mammoth.extractRawText({ buffer: Buffer.from(buf) });
-    return value;
-  }
-  throw new Error("Please upload a PDF or DOCX file.");
-}
+/** Room for the multipart wrapping around a file of MAX_RESUME_BYTES. */
+const MAX_REQUEST_BYTES = MAX_RESUME_BYTES + 64 * 1024;
 
 export async function POST(req: NextRequest) {
+  // Refuse a big upload before reading any of it.
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_REQUEST_BYTES) {
+    return NextResponse.json({ error: "That file is over 4 MB." }, { status: 413 });
+  }
+  // Same sign-in rule as interviews (REQUIRE_SIGNIN, ALLOWED_EMAIL_DOMAINS), before any file work.
+  const { who, userId } = await quoteeFor(req);
+  const refusal = await signInRefusal(userId, "read your resume");
+  if (refusal) return refusal;
   // Without the signing secret in production, /api/session would refuse the profile:
   // say so before paying to read the resume.
   if (!signingReady()) {
     console.error("[resume] PROFILE_SIGNING_SECRET isn't set");
     return NextResponse.json({ error: "Resume reading isn't available right now." }, { status: 503 });
   }
-  // Fails open if Redis is down, like the interview limit: a beta shouldn't go dark over it.
-  if (!(await takeDailyResumeRead(clientIp(req)).catch(() => true))) {
-    return NextResponse.json({ error: "You've read a lot of resumes today. Try again tomorrow." }, { status: 429 });
+  // Fails closed, like the interview limit: a Redis error or timeout is "busy", not "no limit".
+  try {
+    if (!(await underBudget())) return capacityResponse();
+  } catch (err) {
+    return busyResponse("resume", err);
   }
   let file: File | null = null;
   // Type, size and outcome only; the file name and content are never stored.
@@ -43,19 +40,29 @@ export async function POST(req: NextRequest) {
     const f = file;
     if (f) after(() => trackUpload(f, outcome));
   };
+  let form: FormData;
   try {
-    const form = await req.formData();
+    form = await req.formData();
+  } catch {
+    return NextResponse.json({ error: "No file uploaded." }, { status: 400 });
+  }
+  try {
     const field = form.get("file");
     if (!(field instanceof File)) {
       return NextResponse.json({ error: "No file uploaded." }, { status: 400 });
     }
     file = field;
-    if (file.size > MAX_BYTES) {
-      recordUpload("too_big");
-      return NextResponse.json({ error: "That file is over 5 MB." }, { status: 413 });
-    }
 
-    const text = (await extractText(file)).replace(/\s+\n/g, "\n").trim().slice(0, 20000);
+    let raw: string;
+    try {
+      raw = await extractResumeText(file);
+    } catch (err) {
+      if (!(err instanceof ResumeFileError)) throw err;
+      after(() => trackEvent("resume_failed"));
+      recordUpload(err.outcome);
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    const text = raw.replace(/\s+\n/g, "\n").trim().slice(0, MAX_RESUME_CHARS);
     if (text.length < 200) {
       after(() => trackEvent("resume_failed"));
       recordUpload("unreadable");
@@ -65,8 +72,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // A read only counts once the file turned out to be readable.
+    let allowed: boolean;
+    try {
+      allowed = await takeDailyResumeRead(who);
+    } catch (err) {
+      return busyResponse("resume", err);
+    }
+    if (!allowed) {
+      return NextResponse.json({ error: "You've read a lot of resumes today. Try again tomorrow." }, { status: 429 });
+    }
+
     // Checked and capped like /api/session will (lib/resumeReader.ts, lib/profile.ts).
     const { profile, usage } = await readResume(text, file.name);
+    after(() => recordClaudeSpend(usage));
 
     if (!profile) {
       after(() => trackEvent("resume_failed"));
