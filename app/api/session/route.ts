@@ -4,7 +4,7 @@ import { buildInterviewerPrompt, isInterviewMode, newNonce } from "@/lib/prompts
 import { buildAgentSettings } from "@/lib/agentSettings";
 import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { screenQuestion } from "@/lib/screen";
-import { busyResponse, envInt, giveBackDaily, takeDailyInterview, trackEvent } from "@/lib/limits";
+import { busyResponse, envInt, giveBackDaily, interviewQuotaKey, takeDailyInterview, trackEvent } from "@/lib/limits";
 import { recordInterview } from "@/lib/interviewRecord";
 import { quoteeFor, signInRefusal } from "@/lib/quota";
 import { INTERVIEW_COST_ESTIMATE_USD, capacityResponse, refundInterview, reserveInterview, spendKey } from "@/lib/budget";
@@ -96,14 +96,23 @@ export async function POST(req: NextRequest) {
   const estimate = (INTERVIEW_COST_ESTIMATE_USD * sessionMinutes) / minutes;
   // Kept with the interview, so a refund or settlement after midnight hits the day it was reserved on.
   const spend = spendKey();
+  const quotaKey = interviewQuotaKey(who, Boolean(retryTopic));
+  // A call that times out may still have been applied. What happens then:
+  // - the budget reservation is kept, not refunded: at worst the day's total runs one
+  //   estimate high, which errs on the safe side for a spending cap;
+  // - the person's slot is given back: at worst they get one extra interview, rather
+  //   than losing one to a Redis hiccup.
   let quota: { allowed: boolean; key: string };
   let reserved = false;
+  let takingSlot = false;
   try {
     if (!(await reserveInterview(estimate, spend))) return capacityResponse();
     reserved = true;
-    quota = await takeDailyInterview(who, Boolean(retryTopic));
+    takingSlot = true;
+    quota = await takeDailyInterview(who, Boolean(retryTopic), quotaKey);
   } catch (err) {
     if (reserved) await refundInterview(estimate, spend);
+    if (takingSlot) await giveBackDaily(quotaKey).catch(() => {});
     return busyResponse("session", err);
   }
   if (!quota.allowed) {

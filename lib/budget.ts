@@ -12,7 +12,9 @@ import type { ClaudeUsage } from "./types";
 // `spend:YYYY-MM-DD`: each interview reserves an estimate when it starts, scaled to
 // its length, and settleInterview swaps that for the real voice cost once it's known
 // (the relay calls it when an interview ends; a release settles at zero). Resume
-// reads and feedback add what their Claude call actually cost. Server only.
+// reads and feedback add what their Claude call actually cost. A Redis call that
+// times out may still have been applied; this file never guesses that it wasn't, so
+// a timed-out reservation or refund leaves the total high, never low. Server only.
 
 const DAILY_BUDGET_USD = envNumber("DAILY_BUDGET_USD", 75);
 /** About a full 15-minute interview at Deepgram's Standard tier, rounded up. */

@@ -190,11 +190,11 @@ async function takeDaily(kind: keyof typeof DAILY, who: Quotee, key = `${kind}:$
  * Like the others, plus the counter's key, so a slot that never got used can be
  * given back. A retry of one answer counts against retries, not interviews.
  */
-export async function takeDailyInterview(who: Quotee, retry = false): Promise<{ allowed: boolean; key: string }> {
-  const kind = retry ? "retries" : "interviews";
-  const key = `${kind}:${easternDay()}:${who.key}`;
-  return { allowed: await takeDaily(kind, who, key), key };
+export async function takeDailyInterview(who: Quotee, retry = false, key = interviewQuotaKey(who, retry)): Promise<{ allowed: boolean; key: string }> {
+  return { allowed: await takeDaily(retry ? "retries" : "interviews", who, key), key };
 }
+/** The counter takeDailyInterview uses today, known before the call so a timed-out one can be given back. */
+export const interviewQuotaKey = (who: Quotee, retry = false) => `${retry ? "retries" : "interviews"}:${easternDay()}:${who.key}`;
 
 /** Gives one use back to a daily counter taken by takeDaily* (never below zero). */
 export async function giveBackDaily(key: string): Promise<void> {
