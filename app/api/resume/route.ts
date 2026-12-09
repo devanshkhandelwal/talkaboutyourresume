@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { quoteeFor } from "@/lib/quota";
+import { capacityResponse, recordClaudeSpend, underBudget } from "@/lib/budget";
 import { busyResponse, takeDailyResumeRead, trackEvent, trackUpload, type UploadOutcome } from "@/lib/limits";
 import { signProfile, signingReady } from "@/lib/profile";
 import { readResume } from "@/lib/resumeReader";
@@ -37,6 +38,7 @@ export async function POST(req: NextRequest) {
   // Fails closed, like the interview limit: a Redis error or timeout is "busy", not "no limit".
   let allowed: boolean;
   try {
+    if (!(await underBudget())) return capacityResponse();
     allowed = await takeDailyResumeRead((await quoteeFor(req)).who);
   } catch (err) {
     return busyResponse("resume", err);
@@ -74,6 +76,7 @@ export async function POST(req: NextRequest) {
 
     // Checked and capped like /api/session will (lib/resumeReader.ts, lib/profile.ts).
     const { profile, usage } = await readResume(text, file.name);
+    after(() => recordClaudeSpend(usage));
 
     if (!profile) {
       after(() => trackEvent("resume_failed"));

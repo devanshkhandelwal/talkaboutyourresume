@@ -28,6 +28,13 @@ if (redisRequired && !redisEnabled) console.error("[limits] Upstash Redis isn't 
 /** Thrown when a limit can't be checked. The money routes treat it as "busy", never as "no limit". */
 export class LimitsUnavailable extends Error {}
 
+/** True if limits can be counted; false in development without Redis (no limits); throws in production without it. */
+export function limitsOn(): boolean {
+  if (redisEnabled) return true;
+  if (redisRequired) throw new LimitsUnavailable("Upstash Redis isn't configured");
+  return false;
+}
+
 /** The answer when limits can't be checked: fail closed, and ask the browser to retry later. */
 export function busyResponse(where: string, err: unknown) {
   console.error(`[${where}] limits unavailable, refusing`, err);
@@ -173,10 +180,7 @@ const DAILY = {
  * Throws if Redis is down, slow, or (in production) not configured.
  */
 async function takeDaily(kind: keyof typeof DAILY, who: Quotee): Promise<boolean> {
-  if (!redisEnabled) {
-    if (redisRequired) throw new LimitsUnavailable("Upstash Redis isn't configured");
-    return true;
-  }
+  if (!limitsOn()) return true;
   const key = `${kind}:${easternDay()}:${who.key}`;
   return (await incrWithTtl(key, 60 * 60 * 26)) <= (who.account ? DAILY[kind].account : DAILY[kind].ip);
 }

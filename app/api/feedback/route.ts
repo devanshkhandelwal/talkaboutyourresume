@@ -2,6 +2,7 @@ import { NextRequest, NextResponse, after } from "next/server";
 import { askJson, MODELS } from "@/lib/claude";
 import { busyResponse, takeDailyFeedback, trackEvent } from "@/lib/limits";
 import { quoteeFor, signInRefusal } from "@/lib/quota";
+import { capacityResponse, recordClaudeSpend, underBudget } from "@/lib/budget";
 import type { ClaudeUsage, FeedbackReport, PlanComparison, PlannedAnswer, ResumeProfile, TranscriptLine } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -109,6 +110,7 @@ export async function POST(req: NextRequest) {
   // Fails closed, like the interview limit: a Redis error or timeout is "busy", not "no limit".
   let allowed: boolean;
   try {
+    if (!(await underBudget())) return capacityResponse();
     allowed = await takeDailyFeedback(who);
   } catch (err) {
     return busyResponse("feedback", err);
@@ -146,6 +148,7 @@ export async function POST(req: NextRequest) {
       // Room for an improved answer per planned question.
       maxTokens: plans.length ? 4000 + plans.length * 700 : 4000,
     });
+    after(() => recordClaudeSpend(usage));
 
     // Keep one comparison per planned question, in the candidate's order.
     const planned: PlanComparison[] = plans.map((p, i) => {

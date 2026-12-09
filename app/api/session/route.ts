@@ -6,6 +6,7 @@ import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { screenQuestion } from "@/lib/screen";
 import { busyResponse, envInt, takeDailyInterview, trackEvent } from "@/lib/limits";
 import { quoteeFor, signInRefusal } from "@/lib/quota";
+import { INTERVIEW_COST_ESTIMATE_USD, capacityResponse, refundInterview, reserveInterview } from "@/lib/budget";
 import { createVoiceSession, relayAvailable } from "@/lib/voice/sessions";
 import { directTokenTtl, grantDeepgramToken } from "@/lib/voice/token";
 import type { ResumeProfile } from "@/lib/types";
@@ -82,25 +83,32 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unknown interviewer." }, { status: 400 });
   }
 
-  // Fails closed: a Redis error or timeout is "busy", not "no limit".
-  let allowed: boolean;
-  try {
-    allowed = await takeDailyInterview(who);
-  } catch (err) {
-    return busyResponse("session", err);
-  }
-  if (!allowed) {
-    return NextResponse.json(
-      { error: "You've hit today's limit for free practice interviews. Come back tomorrow!" },
-      { status: 429 },
-    );
-  }
-
   const minutes = envInt("MAX_INTERVIEW_MINUTES", 15, 1);
   // The answer to retry comes back from the browser: untrusted text, so no tags, and the
   // prompt treats it as data (lib/prompts.ts).
   const retryTopic = typeof body.retryTopic === "string" ? body.retryTopic.replace(/</g, " less than ").replace(/>/g, " greater than ").replace(/\s+/g, " ").trim().slice(0, 300) || undefined : undefined;
   const sessionMinutes = retryTopic ? Math.min(4, minutes) : minutes;
+
+  // The day's budget first (a refusal there costs nobody a slot), then the person's
+  // limit. Both fail closed: a Redis error or timeout is "busy", not "no limit".
+  const estimate = (INTERVIEW_COST_ESTIMATE_USD * sessionMinutes) / minutes;
+  let allowed: boolean;
+  let reserved = false;
+  try {
+    if (!(await reserveInterview(estimate))) return capacityResponse();
+    reserved = true;
+    allowed = await takeDailyInterview(who);
+  } catch (err) {
+    if (reserved) await refundInterview(estimate);
+    return busyResponse("session", err);
+  }
+  if (!allowed) {
+    await refundInterview(estimate);
+    return NextResponse.json(
+      { error: "You've hit today's limit for free practice interviews. Come back tomorrow!" },
+      { status: 429 },
+    );
+  }
 
   const interviewer = getInterviewer(body.interviewerId);
   // Questions the candidate wants to practice: at most 5, each screened (lib/screen.ts).
@@ -147,6 +155,7 @@ export async function POST(req: NextRequest) {
       await createVoiceSession(sessionId, { settings, startedAt: Date.now(), maxMs: sessionMinutes * 60_000, profile, questions: mode === "resume" ? [] : questions, mode, nonce });
     } catch (err) {
       console.error("[session] couldn't create the voice session", err);
+      await refundInterview(estimate);
       return NextResponse.json({ error: "Couldn't start the voice session. Please try again." }, { status: 502 });
     }
     voice = { kind: "relay", sessionId };
@@ -156,6 +165,7 @@ export async function POST(req: NextRequest) {
       access_token = await grantDeepgramToken(key, directTokenTtl(sessionMinutes));
     } catch (err) {
       console.error("[session] deepgram grant failed", err);
+      await refundInterview(estimate);
       return NextResponse.json({ error: "Couldn't start the voice session. Please try again." }, { status: 502 });
     }
 
