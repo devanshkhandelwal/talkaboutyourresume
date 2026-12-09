@@ -85,7 +85,9 @@ export async function POST(req: NextRequest) {
   }
 
   const minutes = Number(process.env.MAX_INTERVIEW_MINUTES || 15);
-  const retryTopic = body.retryTopic?.slice(0, 300);
+  // The answer to retry comes back from the browser: untrusted text, so no tags, and the
+  // prompt treats it as data (lib/prompts.ts).
+  const retryTopic = typeof body.retryTopic === "string" ? body.retryTopic.replace(/[<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) || undefined : undefined;
   const sessionMinutes = retryTopic ? Math.min(4, minutes) : minutes;
 
   const interviewer = getInterviewer(body.interviewerId);

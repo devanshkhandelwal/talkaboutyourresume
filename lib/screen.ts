@@ -1,6 +1,7 @@
-// Word checks for text people type that the interviewer will use: practice
-// questions (the interviewer asks them out loud). No model call: plain patterns,
-// the same on the setup screen and in /api/session, which is the one that counts.
+// Word checks for text that goes out under the app's name: practice questions (the
+// interviewer asks them out loud) and the best line on the share card. No model
+// call: plain patterns. Practice questions are checked on the setup screen and in
+// /api/session, which is the one that counts.
 
 export const MAX_QUESTION_CHARS = 200;
 
@@ -50,3 +51,17 @@ export function screenQuestion(raw: string): string | null {
 
 /** True if the text has slurs or strong profanity. */
 export const hasProfanity = (text: string) => PROFANITY.test(text);
+
+/** Longest best line on the share card (the feedback report asks for under 40 words). */
+const MAX_QUOTE_CHARS = 280;
+const LINK = /\bhttps?:\/\/|\bwww\.|\b[\w.-]+\.(com|net|org|io|co|ly|gg|xyz|me|app|dev)\b|@\w+\.\w+/i;
+
+/**
+ * The feedback report's best line, if it's fit for the share card, which carries the
+ * app's name: not too long, no slurs or profanity, no links. Otherwise null (no quote).
+ */
+export function shareableQuote(quote: string | null | undefined): string | null {
+  const q = quote?.replace(/\s+/g, " ").trim();
+  if (!q || q.length > MAX_QUOTE_CHARS || hasProfanity(q) || LINK.test(q)) return null;
+  return q;
+}
