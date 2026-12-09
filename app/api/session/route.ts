@@ -16,15 +16,28 @@ export const runtime = "nodejs";
  *   platform that upgrades WebSockets (Vercel, or `vercel dev` locally).
  * - direct: a Deepgram token that lasts the interview, plus the Settings, go to the
  *   browser, which connects itself. Works with `next dev`, but a modified client can
- *   misuse the token (lib/voiceWatch.ts watches for that).
+ *   misuse the token (lib/voiceWatch.ts watches for that). Not on Vercel deployments
+ *   unless ALLOW_DIRECT_VOICE=1.
  */
 function relayMode(requested: boolean) {
-  // Rollout: VOICE_RELAY=1 sends every interview through the relay (closing the
-  // token gap: no Deepgram token reaches the browser); VOICE_RELAY=0 turns it off.
-  // Unset, it's opt-in per interview (/interview?relay=1) for testing on production.
+  // Vercel deployments (Production and Preview) always use the relay: a direct token
+  // lets a script open many Deepgram sessions with any Settings until it expires.
+  // ALLOW_DIRECT_VOICE=1 is the escape hatch.
+  if (!directAllowed()) return true;
+  // Elsewhere (`next dev`, and `next start`, which can't upgrade WebSockets): VOICE_RELAY=1
+  // sends every interview through the relay, VOICE_RELAY=0 turns it off, and unset it's
+  // opt-in per interview (/interview?relay=1). Without Redis it falls back to direct.
   if (process.env.VOICE_RELAY === "0") return false;
   return (process.env.VOICE_RELAY === "1" || requested) && relayAvailable();
 }
+
+/**
+ * Direct mode is for running locally. Vercel's Production and Preview deployments
+ * (VERCEL_ENV, set by Vercel) allow it only with ALLOW_DIRECT_VOICE=1. A deployment
+ * anywhere else should use the relay too: set VOICE_RELAY=1 and Upstash there.
+ */
+const onVercel = () => process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview";
+const directAllowed = () => !onVercel() || process.env.ALLOW_DIRECT_VOICE === "1";
 
 /**
  * Starts an interview: checks limits, builds the voice agent Settings (the
@@ -34,6 +47,11 @@ function relayMode(requested: boolean) {
 export async function POST(req: NextRequest) {
   const key = process.env.DEEPGRAM_API_KEY;
   if (!key) return NextResponse.json({ error: "Voice is not configured." }, { status: 500 });
+  // A Vercel deployment never falls back to a direct token: without Redis, no interview.
+  if (!directAllowed() && !relayAvailable()) {
+    console.error("[session] the voice relay needs Upstash Redis; refusing to hand out a Deepgram token");
+    return NextResponse.json({ error: "Interviews are unavailable right now. Please try again later." }, { status: 503 });
+  }
 
   let body: { profile?: ResumeProfile; interviewerId?: string; questions?: unknown; retryTopic?: string; mode?: unknown; noResume?: unknown; relay?: unknown };
   try {
