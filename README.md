@@ -141,7 +141,7 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 | `REQUIRE_SIGNIN`, `ALLOWED_EMAIL_DOMAINS` | No | Interviews and feedback only for accounts (at these email domains) |
 | `DAILY_BUDGET_USD`, `INTERVIEW_COST_ESTIMATE_USD` | No | Daily spending cap for the whole app (75) and the estimate each interview reserves (1.25) |
 | `ALERT_WEBHOOK_URL` | No | Slack/Discord webhook for budget and voice usage alerts |
-| `CRON_SECRET` | Production | Lets Vercel's scheduler run the voice usage watch every 10 minutes |
+| `CRON_SECRET` | Production | Lets Vercel's scheduler run the voice usage watch every 15 minutes |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | No | Google sign-in and profiles (added by the Clerk integration) |
 | `CLERK_WEBHOOK_SIGNING_SECRET` | No | Deletes saved interviews when an account is deleted |
 | `DATABASE_URL` | No | Saved interviews (added by the Neon integration) |

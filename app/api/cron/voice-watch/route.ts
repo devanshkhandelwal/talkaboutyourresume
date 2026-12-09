@@ -8,16 +8,16 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-// Run every 10 minutes by Vercel Schedules (vercel.json), so the Deepgram watch
+// Run every 15 minutes by Vercel Schedules (the shortest interval on every plan) (vercel.json), so the Deepgram watch
 // (lib/voiceWatch.ts) no longer waits for someone to open /stats. It tells
 // ALERT_WEBHOOK_URL about sessions the app didn't start, a burst of new sessions,
 // a sudden drop in the Deepgram balance, and a low balance. Each alert is sent
 // once (Redis remembers what was reported). Only the scheduler can call it: it
 // sends `Authorization: Bearer <CRON_SECRET>`, and without CRON_SECRET this is a 404.
 
-/** More sessions than this started in 10 minutes is a spike worth a look. */
-const SPIKE_SESSIONS = envInt("VOICE_ALERT_SESSIONS_PER_10_MIN", 20, 1);
-/** A balance this much lower than at the last check (10 minutes ago) is worth a look. */
+/** More sessions than this started in 15 minutes is a spike worth a look. */
+const SPIKE_SESSIONS = envInt("VOICE_ALERT_SESSIONS_PER_15_MIN", 20, 1);
+/** A balance this much lower than at the last check (15 minutes ago) is worth a look. */
 const DROP_USD = envNumber("VOICE_ALERT_BALANCE_DROP_USD", 10, 0.01);
 const DAY = 60 * 60 * 24;
 
@@ -58,10 +58,10 @@ export async function GET(req: NextRequest) {
   }
 
   // A burst of new sessions.
-  const tenMinutesAgo = Date.now() - 10 * 60_000;
-  const recent = w.startedAt.filter((c) => Date.parse(c.endsWith("Z") ? c : `${c}Z`) >= tenMinutesAgo).length;
-  if (recent > SPIKE_SESSIONS && (await firstTime(`spike:${Math.floor(Date.now() / 600_000)}`, 3600))) {
-    alerts.push(`${recent} voice sessions started in the last 10 minutes (alert above ${SPIKE_SESSIONS}).`);
+  const windowStart = Date.now() - 15 * 60_000;
+  const recent = w.startedAt.filter((c) => Date.parse(c.endsWith("Z") ? c : `${c}Z`) >= windowStart).length;
+  if (recent > SPIKE_SESSIONS && (await firstTime(`spike:${Math.floor(Date.now() / 900_000)}`, 3600))) {
+    alerts.push(`${recent} voice sessions started in the last 15 minutes (alert above ${SPIKE_SESSIONS}).`);
   }
 
   // The balance: a sudden drop since the last check, or running low.
