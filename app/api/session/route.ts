@@ -2,6 +2,7 @@ import { NextRequest, NextResponse, after } from "next/server";
 import { getInterviewer, INTERVIEWERS } from "@/lib/interviewers";
 import { buildInterviewerPrompt, isInterviewMode } from "@/lib/prompts";
 import { buildAgentSettings } from "@/lib/agentSettings";
+import { screenQuestion } from "@/lib/screen";
 import { clientIp, takeDailyInterview, trackEvent } from "@/lib/limits";
 import { createVoiceSession, relayAvailable } from "@/lib/voice/sessions";
 import { directTokenTtl, grantDeepgramToken } from "@/lib/voice/token";
@@ -83,10 +84,17 @@ export async function POST(req: NextRequest) {
   const sessionMinutes = retryTopic ? Math.min(4, minutes) : minutes;
 
   const interviewer = getInterviewer(body.interviewerId);
-  // Questions the candidate wants to practice: at most 5 strings of up to 200 characters.
-  const questions = Array.isArray(body.questions)
-    ? body.questions.filter((q): q is string => typeof q === "string").map((q) => q.replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean).slice(0, 5)
+  // Questions the candidate wants to practice: at most 5, each screened (lib/screen.ts).
+  // The interviewer asks them out loud, so ones that fail are left out, and the page
+  // is told why.
+  const typed = Array.isArray(body.questions)
+    ? body.questions.filter((q): q is string => typeof q === "string").map((q) => q.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 5)
     : [];
+  const rejected = typed.flatMap((q) => {
+    const why = screenQuestion(q);
+    return why ? [why] : [];
+  });
+  const questions = typed.filter((q) => !screenQuestion(q));
   // Without a resume, and none coming, the only interview left is the general one.
   const mode = !profile && body.noResume === true ? "general" : isInterviewMode(body.mode) ? body.mode : "mixed";
   const prompt = buildInterviewerPrompt({
@@ -142,5 +150,10 @@ export async function POST(req: NextRequest) {
     voice,
     maxMinutes: sessionMinutes,
     interviewer: { id: interviewer.id, name: interviewer.name },
+    // The practice questions the interviewer has, in order (the controller indexes them).
+    questions: mode === "resume" ? [] : questions,
+    ...(rejected.length
+      ? { questionsDropped: `We left out ${rejected.length === 1 ? "one of your practice questions" : `${rejected.length} of your practice questions`}. ${rejected[0]}` }
+      : {}),
   });
 }

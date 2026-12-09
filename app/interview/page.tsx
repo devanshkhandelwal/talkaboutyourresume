@@ -245,6 +245,9 @@ export default function InterviewPage() {
       // Left the page while the session was being set up: don't open the mic or a voice session.
       if (unmounted.current) return;
       if (!res.ok) throw new Error(data.error || "Couldn't start the interview.");
+      // Practice questions the server left out (lib/screen.ts); the rest go ahead.
+      if (typeof data.questionsDropped === "string") setError(data.questionsDropped);
+      const practice: string[] = Array.isArray(data.questions) ? data.questions.filter((q: unknown): q is string => typeof q === "string") : [];
 
       // The app decides when to move on and the model words it (lib/interviewControl.ts).
       // Not for a retry, which digs into one answer on purpose.
@@ -253,7 +256,8 @@ export default function InterviewPage() {
         ? null
         : new InterviewController({
             policy: persona.followUps ?? DEFAULT_POLICY,
-            practice: mode === "resume" ? [] : questions.map((q) => q.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 5),
+            // The ones the interviewer's prompt has, as the server screened them.
+            practice,
             topics: mode === "general" || !ready ? [] : topicsOf(ready),
             // The last five minutes: time to come back to an answer that stayed vague.
             nearEnd: () => maxMsRef.current > 0 && Date.now() - startedAt.current > maxMsRef.current - 5 * 60_000,
