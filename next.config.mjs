@@ -12,6 +12,17 @@ function clerkHost() {
 const dev = process.env.NODE_ENV !== "production";
 const clerk = clerkHost();
 
+// The voice relay's WebSocket (/api/voice) on the app's own hosts. CSP 3 lets 'self'
+// cover wss: on the same host, but older Safari doesn't, so name them too: the
+// production domain and this deployment's URLs, which Vercel sets at build time.
+const ownSockets = [
+  ...new Set(
+    [process.env.VERCEL_PROJECT_PRODUCTION_URL, process.env.VERCEL_BRANCH_URL, process.env.VERCEL_URL]
+      .filter((h) => h && /^[a-z0-9.-]+$/i.test(h))
+      .map((h) => `wss://${h}`),
+  ),
+].join(" ");
+
 // Clerk's documented requirements (clerk.com/docs/security/clerk-csp), the Deepgram
 // voice socket, and same-origin Vercel Analytics. Next.js App Router pages carry inline
 // scripts of their own (as does the theme script in app/layout.tsx), so script-src needs
@@ -20,7 +31,7 @@ const clerk = clerkHost();
 const fullPolicy = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""} ${clerk} https://challenges.cloudflare.com https://*.protect.clerk.com https://va.vercel-scripts.com`,
-  `connect-src 'self' ${clerk} https://*.protect.clerk.com:* wss://agent.deepgram.com${dev ? " ws:" : ""}`,
+  `connect-src 'self'${ownSockets ? ` ${ownSockets}` : ""} ${clerk} https://*.protect.clerk.com:* wss://agent.deepgram.com${dev ? " ws:" : ""}`,
   "img-src 'self' data: blob: https://img.clerk.com",
   "media-src 'self' blob:",
   "worker-src 'self' blob:",
