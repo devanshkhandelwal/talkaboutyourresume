@@ -62,12 +62,17 @@ export async function forgetWaitlistForUser(userId: string): Promise<boolean> {
 export async function pruneWaitlist(now = Date.now()): Promise<number> {
   if (!redisEnabled) return 0;
   const cutoff = now - WAITLIST_DAYS * 86_400_000;
+  // The set first: an email added after this read isn't in it, and one added before
+  // has its log entry in the read below (saveEmail writes both together).
+  const members = ((await redis(["SMEMBERS", "emails"])) ?? []) as string[];
   const log = ((await redis(["LRANGE", "email_log", 0, -1])) ?? []) as string[];
   // An email stays while any of its signups is recent enough.
   const keep = new Set<string>();
+  const logged = new Set<string>();
   const old: { raw: string; email?: string }[] = [];
   for (const raw of log) {
     const e = parse(raw);
+    if (e.email) logged.add(e.email);
     const at = Date.parse(e.at ?? "");
     if (Number.isFinite(at) && at >= cutoff) {
       if (e.email) keep.add(e.email);
@@ -78,6 +83,11 @@ export async function pruneWaitlist(now = Date.now()): Promise<number> {
   for (const { raw, email } of old) {
     await redis(["LREM", "email_log", 0, raw]);
     if (email && !keep.has(email)) await redis(["SREM", "emails", email]);
+  }
+  // The log keeps the latest 5,000 signups (lib/limits.ts); an email whose signup was
+  // trimmed off has no date left, and its signup is older than all of those. Drop it.
+  for (const email of members) {
+    if (!logged.has(email)) await redis(["SREM", "emails", email]);
   }
   return old.length;
 }
