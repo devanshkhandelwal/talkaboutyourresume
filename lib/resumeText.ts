@@ -28,7 +28,9 @@ export class ResumeFileError extends Error {
 }
 
 const tooSlow = () => new ResumeFileError("That file took too long to read. Try exporting it again as a PDF.", "error");
-const tooBig = (why: string) => new ResumeFileError(`That file is too big to read: ${why}. Try exporting a shorter PDF.`, "too_big", 413);
+const tooBig = (why: string, fix = "Try exporting a shorter PDF.") => new ResumeFileError(`That file is too big to read: ${why}. ${fix}`, "too_big", 413);
+/** For a Word document, whose fix is a smaller document, not a PDF. */
+const docxTooBig = (why: string) => tooBig(why, "Try saving a copy without large images or embedded files.");
 
 function isPdf(b: Uint8Array) {
   // "%PDF-", allowed a little junk in front, as readers allow.
@@ -58,7 +60,7 @@ export function checkDocxSize(buf: Buffer, deadline = Infinity): void {
   if (eocd < 0) throw bad();
   const entries = buf.readUInt16LE(eocd + 10);
   let p = buf.readUInt32LE(eocd + 16);
-  if (entries > MAX_DOCX_ENTRIES) throw tooBig("too many parts");
+  if (entries > MAX_DOCX_ENTRIES) throw docxTooBig("too many parts");
   let budget = MAX_DOCX_UNZIPPED;
   for (let n = 0; n < entries; n++) {
     if (Date.now() > deadline) throw tooSlow();
@@ -69,7 +71,7 @@ export function checkDocxSize(buf: Buffer, deadline = Infinity): void {
     const nameLen = buf.readUInt16LE(p + 28);
     const local = buf.readUInt32LE(p + 42);
     // 0xFFFFFFFF means ZIP64, which no real resume needs.
-    if (compressed === 0xffffffff || declared === 0xffffffff || declared > budget) throw tooBig("it unzips to over 20 MB");
+    if (compressed === 0xffffffff || declared === 0xffffffff || declared > budget) throw docxTooBig("it unzips to over 20 MB");
     if (local + 30 > buf.length || buf.readUInt32LE(local) !== 0x04034b50) throw bad();
     const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
     const data = buf.subarray(start, start + compressed);
@@ -80,11 +82,11 @@ export function checkDocxSize(buf: Buffer, deadline = Infinity): void {
       try {
         size = inflateRawSync(data, { maxOutputLength: budget + 1 }).length;
       } catch (err) {
-        if (err instanceof RangeError || (err as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") throw tooBig("it unzips to over 20 MB");
+        if (err instanceof RangeError || (err as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") throw docxTooBig("it unzips to over 20 MB");
         throw bad();
       }
     } else throw bad();
-    if (size > budget) throw tooBig("it unzips to over 20 MB");
+    if (size > budget) throw docxTooBig("it unzips to over 20 MB");
     budget -= size;
     p += 46 + nameLen + buf.readUInt16LE(p + 30) + buf.readUInt16LE(p + 32);
   }
@@ -125,7 +127,7 @@ async function docxText(buf: Buffer, deadline: number): Promise<string> {
 
 /** The resume's text, at most MAX_RESUME_CHARS. Throws ResumeFileError for a file we won't read. */
 export async function extractResumeText(file: File): Promise<string> {
-  if (file.size > MAX_RESUME_BYTES) throw tooBig("it's over 4 MB");
+  if (file.size > MAX_RESUME_BYTES) throw tooBig("it's over 4 MB", "Try a smaller file.");
   const buf = new Uint8Array(await file.arrayBuffer());
   const name = file.name.toLowerCase();
   const pdf = name.endsWith(".pdf") || file.type === "application/pdf";
