@@ -8,13 +8,13 @@ import type { Verdict } from "@/lib/types";
 /**
  * "Share your result": previews a square image of the score, made in the browser,
  * then shares it (phones) or downloads it. The best line is included only if they
- * leave the box ticked, and they see exactly what goes out before sharing. The card
- * carries the app's name, so a line that's too long, profane or has a link is left off.
+ * tick the box (it starts unticked), and they see exactly what goes out before sharing.
+ * The card carries the app's name, so a line that's too long, profane or has a link is left off.
  */
 export function ShareResult({ verdicts, interviewer, dateMs, bestQuote: quote }: { verdicts: Verdict[]; interviewer: string; dateMs: number; bestQuote: string | null }) {
   const bestQuote = shareableQuote(quote);
   const [open, setOpen] = useState(false);
-  const [withQuote, setWithQuote] = useState(Boolean(bestQuote));
+  const [withQuote, setWithQuote] = useState(false);
   const [image, setImage] = useState<{ blob: Blob; url: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [canShareFiles, setCanShareFiles] = useState(false);
