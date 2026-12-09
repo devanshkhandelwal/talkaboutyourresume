@@ -1,5 +1,5 @@
 import { envInt, giveBackDaily, incrWithTtl, redis, redisEnabled, type Quotee } from "./limits";
-import { refundInterview } from "./budget";
+import { settleInterview } from "./budget";
 
 // A short server-side record of each interview /api/session starts, keyed by an id
 // the browser gets back. It lets the browser return the interview's daily slot
@@ -53,6 +53,7 @@ export async function releaseInterview(id: string, who: Quotee, now = Date.now()
   if (first !== "OK") return "already";
   if ((await incrWithTtl(`releases:${r.quotaKey}`, RECORD_SECONDS)) > RELEASES_PER_DAY) return "too_many";
   await giveBackDaily(r.quotaKey);
-  await refundInterview(r.usd, r.spendKey);
+  // Nothing was spent: settle the reservation at zero (a no-op if it was already settled).
+  await settleInterview(id, 0);
   return "released";
 }

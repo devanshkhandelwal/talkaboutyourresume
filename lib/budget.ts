@@ -1,15 +1,18 @@
 import { NextResponse } from "next/server";
 import { sendAlert } from "./alerts";
+import { COST_RATES } from "./config";
 import { claudeCost } from "./pricing";
+import { getInterview } from "./interviewRecord";
 import { easternDay, envNumber, limitsOn, redis, redisTx } from "./limits";
 import type { ClaudeUsage } from "./types";
 
 // A daily spending cap for the whole app, on top of the per-person limits: once
 // today's estimated spend reaches DAILY_BUDGET_USD, interviews, resume reads and
 // feedback answer 503 until midnight Eastern. Spend is a running total in Redis,
-// `spend:YYYY-MM-DD`: each interview reserves an estimate when it starts (its voice
-// time is billed by Deepgram and isn't known here), and resume reads and feedback
-// add what their Claude call actually cost. Server only.
+// `spend:YYYY-MM-DD`: each interview reserves an estimate when it starts, scaled to
+// its length, and settleInterview swaps that for the real voice cost once it's known
+// (the relay calls it when an interview ends; a release settles at zero). Resume
+// reads and feedback add what their Claude call actually cost. Server only.
 
 const DAILY_BUDGET_USD = envNumber("DAILY_BUDGET_USD", 75);
 /** About a full 15-minute interview at Deepgram's Standard tier, rounded up. */
@@ -60,6 +63,27 @@ export async function refundInterview(usd: number, key: string): Promise<void> {
     if (limitsOn()) await addSpend(-usd, key);
   } catch (err) {
     console.error("[budget] refund failed", err);
+  }
+}
+
+/**
+ * Swaps an interview's reservation for what its voice time really cost (Deepgram's
+ * per-minute rate), on the day it was reserved. Once per interview: a second call
+ * changes nothing. Releasing a slot settles at 0 seconds. Never throws.
+ */
+export async function settleInterview(interviewId: string, actualSeconds: number): Promise<"settled" | "already" | "not_found" | "off"> {
+  try {
+    if (!limitsOn()) return "off";
+    const r = await getInterview(interviewId);
+    if (!r) return "not_found";
+    const actual = (Math.max(0, actualSeconds) / 60) * COST_RATES.deepgramVoicePerMinute;
+    const first = await redis(["SET", `interview:${interviewId}:settled`, actual.toFixed(6), "NX", "EX", KEEP_SECONDS]);
+    if (first !== "OK") return "already";
+    await addSpend(actual - r.usd, r.spendKey);
+    return "settled";
+  } catch (err) {
+    console.error("[budget] couldn't settle an interview", err);
+    return "off";
   }
 }
 

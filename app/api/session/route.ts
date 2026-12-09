@@ -92,6 +92,7 @@ export async function POST(req: NextRequest) {
 
   // The day's budget first (a refusal there costs nobody a slot), then the person's
   // limit. Both fail closed: a Redis error or timeout is "busy", not "no limit".
+  // The estimate is for a full-length interview; a shorter session (a retry) reserves its share.
   const estimate = (INTERVIEW_COST_ESTIMATE_USD * sessionMinutes) / minutes;
   // Kept with the interview, so a refund or settlement after midnight hits the day it was reserved on.
   const spend = spendKey();
@@ -100,7 +101,7 @@ export async function POST(req: NextRequest) {
   try {
     if (!(await reserveInterview(estimate, spend))) return capacityResponse();
     reserved = true;
-    quota = await takeDailyInterview(who);
+    quota = await takeDailyInterview(who, Boolean(retryTopic));
   } catch (err) {
     if (reserved) await refundInterview(estimate, spend);
     return busyResponse("session", err);
@@ -108,7 +109,7 @@ export async function POST(req: NextRequest) {
   if (!quota.allowed) {
     await refundInterview(estimate, spend);
     return NextResponse.json(
-      { error: "You've hit today's limit for free practice interviews. Come back tomorrow!" },
+      { error: retryTopic ? "You've hit today's limit for retries. Come back tomorrow!" : "You've hit today's limit for free practice interviews. Come back tomorrow!" },
       { status: 429 },
     );
   }

@@ -170,7 +170,9 @@ export function accountQuotee(userId: string): Quotee {
  * Read once at load, so a bad value is reported once and never becomes NaN.
  */
 const DAILY = {
-  interviews: { account: envInt("DAILY_INTERVIEWS_PER_USER", 3), ip: envInt("DAILY_INTERVIEWS_PER_IP", 30) },
+  interviews: { account: envInt("DAILY_INTERVIEWS_PER_USER", 5), ip: envInt("DAILY_INTERVIEWS_PER_IP", 30) },
+  // Short retries of one answer have their own count, so one doesn't cost a full interview.
+  retries: { account: envInt("DAILY_RETRIES_PER_USER", 5), ip: envInt("DAILY_RETRIES_PER_IP", 30) },
   "resume-reads": { account: envInt("DAILY_RESUME_READS_PER_USER", 15), ip: envInt("DAILY_RESUME_READS_PER_IP", 100) },
   feedback: { account: envInt("DAILY_FEEDBACK_PER_USER", 15), ip: envInt("DAILY_FEEDBACK_PER_IP", 60) },
 };
@@ -184,10 +186,14 @@ async function takeDaily(kind: keyof typeof DAILY, who: Quotee, key = `${kind}:$
   return (await incrWithTtl(key, 60 * 60 * 26)) <= (who.account ? DAILY[kind].account : DAILY[kind].ip);
 }
 
-/** Like the others, plus the counter's key, so a slot that never got used can be given back. */
-export async function takeDailyInterview(who: Quotee): Promise<{ allowed: boolean; key: string }> {
-  const key = `interviews:${easternDay()}:${who.key}`;
-  return { allowed: await takeDaily("interviews", who, key), key };
+/**
+ * Like the others, plus the counter's key, so a slot that never got used can be
+ * given back. A retry of one answer counts against retries, not interviews.
+ */
+export async function takeDailyInterview(who: Quotee, retry = false): Promise<{ allowed: boolean; key: string }> {
+  const kind = retry ? "retries" : "interviews";
+  const key = `${kind}:${easternDay()}:${who.key}`;
+  return { allowed: await takeDaily(kind, who, key), key };
 }
 
 /** Gives one use back to a daily counter taken by takeDaily* (never below zero). */
