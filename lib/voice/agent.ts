@@ -233,6 +233,13 @@ export class InterviewAgent {
       }
       if (ws !== this.ws) return;
       this.closeVoiceClock();
+      // The relay ended the interview after end_interview (4410): end it here as well.
+      if (ev.code === 4410 && this.pendingEnd && !this.ended) {
+        const end = this.pendingEnd;
+        this.pendingEnd = null;
+        this.events.onInterviewerEnded?.(end.reason);
+        return;
+      }
       if (!this.ended) {
         console.warn("[voice] connection closed", { code: ev.code, reason: ev.reason, wasClean: ev.wasClean });
         // Deepgram (or the relay) usually explains why before it closes; keep that on screen.

@@ -1,7 +1,7 @@
 import type { RawData, WebSocket as ClientSocket } from "ws";
 import { AGENT_URL } from "@/lib/agentSettings";
 import { thinkPrompt } from "@/lib/prompts";
-import { claimPart, getVoiceSession, holdsLease, releasePart, sessionDeadline } from "./sessions";
+import { claimPart, endVoiceSession, getVoiceSession, leaseStatus, releasePart, sessionDeadline } from "./sessions";
 
 // The voice relay: the browser talks to this server, and this server talks to
 // Deepgram with the real API key. That puts the interview's limits on the server:
@@ -23,6 +23,7 @@ export const RELAY_CLOSE = {
   upstream: 4502,
   partLimit: 4000,
   tooMuch: 4429,
+  ended: 4410,
 } as const;
 
 /** What the browser sends first on each connection. */
@@ -71,6 +72,13 @@ const START_TIMEOUT_MS = 10_000;
 const SUPERSEDE_CHECK_MS = 15_000;
 /** How long an older part may overlap a newer one before it's closed. */
 const OVERLAP_MS = 20_000;
+/** After end_interview: how long to wait if no closing line follows, and at most. */
+const END_GRACE_MS = 8_000;
+const END_MAX_MS = 30_000;
+/** After the closing line has played, before closing. */
+const END_AFTER_AUDIO_MS = 2_000;
+/** The interviewer's voice: 24 kHz, 16-bit mono (see buildAgentSettings). */
+const OUTPUT_BYTES_PER_MS = 48;
 
 export type RelayOptions = {
   sessionId: string;
@@ -194,6 +202,60 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     timers = [];
     if (upstream && upstream.readyState <= WebSocket.OPEN) upstream.close(1000);
   };
+
+  // end_interview: the interviewer ended the interview. The browser hangs up once the
+  // closing line has played; the relay ends it too, a little later, so a modified
+  // browser can't carry on. Ended in Redis, the interview can't be reconnected to.
+  let ending: { id: string; speechStart: number | null; bytes: number } | null = null;
+  // When to end: after the grace or the closing line (endTimer), and at the latest endCap.
+  let endTimer: ReturnType<typeof setTimeout> | undefined;
+  let endCap: ReturnType<typeof setTimeout> | undefined;
+  const endAfter = (ms: number) => {
+    clearTimeout(endTimer);
+    endTimer = setTimeout(() => void finishEnd(), ms);
+    timers.push(endTimer);
+  };
+  const finishEnd = async () => {
+    if (closed || !ending) return;
+    log("interviewer ended the interview", { session: o.sessionId.slice(0, 8), part: o.part });
+    await endVoiceSession(o.sessionId).catch((err) => log("couldn't end the session", { error: String(err) }));
+    ending = null;
+    shutdown(RELAY_CLOSE.ended, "The interviewer ended the interview.");
+  };
+  const watchEnd = (raw: string) => {
+    if (!raw.includes("FunctionCall") && !raw.includes("Agent")) return;
+    let msg: { type?: string; functions?: { id?: string; name?: string }[] };
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (msg.type === "FunctionCallRequest" && !ending) {
+      const call = msg.functions?.find((f) => f?.name === "end_interview");
+      if (!call) return;
+      ending = { id: String(call.id), speechStart: null, bytes: 0 };
+      // The closing line may already have been said; if none starts, end after a moment.
+      endAfter(END_GRACE_MS);
+      endCap = setTimeout(() => void finishEnd(), END_MAX_MS);
+      timers.push(endCap);
+    } else if (msg.type === "FunctionCallCancelled" && ending && msg.functions?.some((f) => String(f?.id) === ending!.id)) {
+      // The candidate kept talking before their turn was confirmed: the call is void.
+      ending = null;
+      clearTimeout(endTimer);
+      clearTimeout(endCap);
+    } else if (msg.type === "AgentStartedSpeaking" && ending) {
+      // A closing line after the call: wait for it (AgentAudioDone) instead.
+      clearTimeout(endTimer);
+      // After any earlier line the browser is still playing.
+      ending.speechStart = Math.max(Date.now(), (ending.speechStart ?? 0) + ending.bytes / OUTPUT_BYTES_PER_MS);
+      ending.bytes = 0;
+    } else if (msg.type === "AgentAudioDone" && ending?.speechStart) {
+      // Deepgram sends audio faster than it plays: wait until the browser has played it.
+      const playsUntil = ending.speechStart + ending.bytes / OUTPUT_BYTES_PER_MS;
+      endAfter(Math.max(0, playsUntil - Date.now()) + END_AFTER_AUDIO_MS);
+    }
+  };
+
   client.on("error", (err) => {
     log("client socket error", { session: o.sessionId.slice(0, 8), part: o.part, error: String(err) });
     shutdown(1011, "Connection error.");
@@ -203,6 +265,8 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     // Stop waiting for a RelayStart that won't come.
     resolveStart?.();
     cleanup();
+    // The browser hung up after end_interview (as it should): the interview is over.
+    if (ending) void endVoiceSession(o.sessionId).catch((err) => log("couldn't end the session", { error: String(err) }));
     if (claimed) release();
     const seconds = Math.round((Date.now() - openedAt) / 1000);
     const sorted = [...stats.latencies].sort((a, b) => a - b);
@@ -223,11 +287,12 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   if (!session) return fail(RELAY_CLOSE.notFound, "This interview session wasn't found or has expired.");
   const deadline = sessionDeadline(session);
   if (Date.now() >= deadline) return fail(RELAY_CLOSE.timeUp, "This interview is out of time.");
-  const won = await claimPart(o.sessionId, o.part, conn).catch(() => false);
+  const claim = await claimPart(o.sessionId, o.part, conn).catch(() => "refused" as const);
   // The browser left while the claim was in flight: give it straight back.
-  if (won && closed) return release();
+  if (claim === "claimed" && closed) return release();
   if (closed) return;
-  if (!won) return fail(RELAY_CLOSE.superseded, "A newer connection replaced this one.");
+  if (claim === "ended") return fail(RELAY_CLOSE.ended, "This interview has ended.");
+  if (claim !== "claimed") return fail(RELAY_CLOSE.superseded, "A newer connection replaced this one.");
   claimed = true;
 
   // 2. Wait for the browser's RelayStart.
@@ -256,6 +321,8 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     for (const m of pending.splice(0)) forward(m.data, m.isBinary);
   };
   up.onmessage = (ev) => {
+    if (typeof ev.data === "string") watchEnd(ev.data);
+    else if (ending?.speechStart) ending.bytes += (ev.data as ArrayBuffer).byteLength;
     if (client.readyState !== client.OPEN) return;
     if (typeof ev.data === "string") {
       noteServerMessage(ev.data, stats, history);
@@ -281,9 +348,10 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     timers.push(setTimeout(() => fail(RELAY_CLOSE.partLimit, "This connection reached its time limit."), o.connectionMs));
   }
   const checkSuperseded = async () => {
-    const current = await holdsLease(o.sessionId, conn).catch(() => true);
+    const status = await leaseStatus(o.sessionId, conn).catch(() => "current" as const);
     if (closed) return;
-    if (!current) {
+    if (status === "ended") return shutdown(RELAY_CLOSE.ended, "This interview has ended.");
+    if (status === "replaced") {
       timers.push(setTimeout(() => shutdown(RELAY_CLOSE.superseded, "Replaced by a newer connection."), OVERLAP_MS));
       return;
     }

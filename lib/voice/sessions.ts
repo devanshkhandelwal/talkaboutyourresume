@@ -58,8 +58,9 @@ export const sessionDeadline = (s: VoiceSession) => s.startedAt + s.maxMs + GRAC
 export const HANDOVER_MS = 60_000;
 const LEASE_TTL_S = 60 * 60;
 
-// KEYS[1] lease; ARGV part, conn, now, HANDOVER_MS, ttl. 1 if claimed.
+// KEYS[1] lease; ARGV part, conn, now, HANDOVER_MS, ttl. 1 if claimed, -1 if the interview has ended.
 const CLAIM = `
+if redis.call('HEXISTS', KEYS[1], 'ended') == 1 then return -1 end
 local latest = tonumber(redis.call('HGET', KEYS[1], 'part') or '-1')
 if tonumber(ARGV[1]) ~= latest + 1 then return 0 end
 local prevAt = tonumber(redis.call('HGET', KEYS[1], 'prevAt') or '0')
@@ -86,15 +87,16 @@ if prev and tonumber(ARGV[2]) - prevAt < tonumber(ARGV[3]) then
 end
 return 3`;
 
-type Lease = { part?: string; conn?: string; prev?: string; prevAt?: string };
+type Lease = { part?: string; conn?: string; prev?: string; prevAt?: string; ended?: string };
 // The same steps on the process-local map, for development without Redis.
 const memoryLeases = new Map<string, Lease>();
-function memoryClaim(l: Lease, part: number, conn: string, now: number): boolean {
-  if (part !== Number(l.part ?? -1) + 1) return false;
-  if (Number(l.prevAt ?? 0) > 0 && now - Number(l.prevAt) < HANDOVER_MS) return false;
+function memoryClaim(l: Lease, part: number, conn: string, now: number): number {
+  if (l.ended) return -1;
+  if (part !== Number(l.part ?? -1) + 1) return 0;
+  if (Number(l.prevAt ?? 0) > 0 && now - Number(l.prevAt) < HANDOVER_MS) return 0;
   if (l.conn) Object.assign(l, { prev: l.conn, prevAt: String(now) });
   Object.assign(l, { part: String(part), conn });
-  return true;
+  return 1;
 }
 function memoryRelease(l: Lease, conn: string, now: number): number {
   const { prev, prevAt } = l;
@@ -115,15 +117,19 @@ function memoryRelease(l: Lease, conn: string, now: number): number {
 
 /**
  * Claims the interview for connection `part`, identified by `conn` (unique per
- * socket). False for a part that isn't next in line: a stale, replayed or parallel
- * connection, or a second handover while one is still finishing.
+ * socket). "refused" for a part that isn't next in line: a stale, replayed or
+ * parallel connection, or a second handover while one is still finishing.
  */
-export async function claimPart(id: string, part: number, conn: string): Promise<boolean> {
+export async function claimPart(id: string, part: number, conn: string): Promise<"claimed" | "refused" | "ended"> {
   const now = Date.now();
-  if (redisEnabled) return Number(await redis(["EVAL", CLAIM, 1, leaseKey(id), part, conn, now, HANDOVER_MS, LEASE_TTL_S])) === 1;
-  const lease = memoryLeases.get(id) ?? {};
-  memoryLeases.set(id, lease);
-  return memoryClaim(lease, part, conn, now);
+  let result: number;
+  if (redisEnabled) result = Number(await redis(["EVAL", CLAIM, 1, leaseKey(id), part, conn, now, HANDOVER_MS, LEASE_TTL_S]));
+  else {
+    const lease = memoryLeases.get(id) ?? {};
+    memoryLeases.set(id, lease);
+    result = memoryClaim(lease, part, conn, now);
+  }
+  return result === 1 ? "claimed" : result === -1 ? "ended" : "refused";
 }
 
 /** Gives up connection `conn`'s claim when it closes. Returns what that meant (see RELEASE). */
@@ -134,10 +140,31 @@ export async function releasePart(id: string, conn: string): Promise<number> {
   return lease ? memoryRelease(lease, conn, now) : 0;
 }
 
-/** Whether connection `conn` still holds the interview (false once a newer part claimed it). */
-export async function holdsLease(id: string, conn: string): Promise<boolean> {
-  if (redisEnabled) return (await redis(["HGET", leaseKey(id), "conn"])) === conn;
-  return memoryLeases.get(id)?.conn === conn;
+/** Whether connection `conn` still holds the interview, a newer part replaced it, or the interview has ended. */
+export async function leaseStatus(id: string, conn: string): Promise<"current" | "replaced" | "ended"> {
+  const [holder, ended] = redisEnabled
+    ? (((await redis(["HMGET", leaseKey(id), "conn", "ended"])) ?? []) as (string | null)[])
+    : [memoryLeases.get(id)?.conn, memoryLeases.get(id)?.ended];
+  return ended ? "ended" : holder === conn ? "current" : "replaced";
+}
+
+/**
+ * Marks the interview over (the interviewer ended it): no connection may claim it
+ * again, and connections still open close at their next check.
+ */
+export async function endVoiceSession(id: string): Promise<void> {
+  if (redisEnabled) {
+    await redis(["HSET", leaseKey(id), "ended", "1"]);
+    await redis(["EXPIRE", leaseKey(id), LEASE_TTL_S]);
+  } else {
+    memoryLeases.set(id, { ...memoryLeases.get(id), ended: "1" });
+  }
+}
+
+/** Whether the interview has ended (see endVoiceSession). */
+export async function voiceSessionEnded(id: string): Promise<boolean> {
+  if (redisEnabled) return Boolean(await redis(["HGET", leaseKey(id), "ended"]));
+  return Boolean(memoryLeases.get(id)?.ended);
 }
 
 export const relayAvailable = () => redisEnabled && Boolean(process.env.DEEPGRAM_API_KEY);
