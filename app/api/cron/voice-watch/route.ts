@@ -30,10 +30,14 @@ function authorized(req: NextRequest) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** True the first time `key` is seen (within `ttl` seconds). Without Redis, always true. */
+/**
+ * True the first time `key` is seen (within `ttl` seconds). Without Redis, always true.
+ * A Redis error counts as "seen": a missed alert comes back on the next run, while
+ * "first" on every error would repeat it every 15 minutes while Redis is down.
+ */
 async function firstTime(key: string, ttl: number): Promise<boolean> {
   if (!redisEnabled) return true;
-  return (await redis(["SET", `voicewatch:${key}`, "1", "NX", "EX", ttl]).catch(() => "OK")) === "OK";
+  return (await redis(["SET", `voicewatch:${key}`, "1", "NX", "EX", ttl]).catch(() => null)) === "OK";
 }
 
 export async function GET(req: NextRequest) {
