@@ -134,6 +134,7 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 |---|---|---|
 | `ANTHROPIC_API_KEY` | Yes | Resume reading and feedback |
 | `DEEPGRAM_API_KEY` | Yes | The voice interview (needs Member access in Deepgram) |
+| `PROFILE_SIGNING_SECRET` | In production | Signs the resume profile so `/api/session` and the voice relay only accept ones `/api/resume` made. Any long random string (`openssl rand -hex 32`); unset in development, profiles aren't checked |
 | `ANTHROPIC_RESUME_MODEL`, `ANTHROPIC_FEEDBACK_MODEL`, `DEEPGRAM_THINK_MODEL` | No | Model overrides; defaults in `.env.example` |
 | `MAX_INTERVIEW_MINUTES`, `DAILY_INTERVIEWS_PER_IP` | No | Session length (15) and per-IP daily limit (3) |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | No | Google sign-in and profiles (added by the Clerk integration) |
@@ -148,7 +149,7 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 ## Deploy on Vercel
 
 1. Import the repo in Vercel. The framework is detected automatically.
-2. Add `ANTHROPIC_API_KEY` and `DEEPGRAM_API_KEY`.
+2. Add `ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY` and `PROFILE_SIGNING_SECRET`.
 3. From the Vercel Marketplace, connect **Upstash for Redis**, **Neon** and **Clerk** to the project. Each adds its own environment variables. Or from the CLI: `vercel integration add neon` and `vercel integration add clerk`. Make sure the Upstash variables are set for both Production and Preview: interviews on either need them.
 4. In Clerk: turn on Google, and add a webhook to `https://<your domain>/api/clerk-webhook` for `user.created` and `user.deleted`; put its signing secret in `CLERK_WEBHOOK_SIGNING_SECRET`.
 5. Set `STATS_KEY` and turn on Web Analytics in the project's Analytics tab.

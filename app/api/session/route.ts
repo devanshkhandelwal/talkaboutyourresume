@@ -2,6 +2,7 @@ import { NextRequest, NextResponse, after } from "next/server";
 import { getInterviewer, INTERVIEWERS } from "@/lib/interviewers";
 import { buildInterviewerPrompt, isInterviewMode } from "@/lib/prompts";
 import { buildAgentSettings } from "@/lib/agentSettings";
+import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { screenQuestion } from "@/lib/screen";
 import { clientIp, takeDailyInterview, trackEvent } from "@/lib/limits";
 import { createVoiceSession, relayAvailable } from "@/lib/voice/sessions";
@@ -54,7 +55,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Interviews are unavailable right now. Please try again later." }, { status: 503 });
   }
 
-  let body: { profile?: ResumeProfile; interviewerId?: string; questions?: unknown; retryTopic?: string; mode?: unknown; noResume?: unknown; relay?: unknown };
+  let body: { profile?: unknown; profileSignature?: unknown; interviewerId?: string; questions?: unknown; retryTopic?: string; mode?: unknown; noResume?: unknown; relay?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -62,10 +63,14 @@ export async function POST(req: NextRequest) {
   }
   // No profile is fine: the resume may still be being read (the browser adds it to the
   // interview when it's done), or it couldn't be read and this is a general interview.
-  // A profile that is sent must be a real one.
-  const profile = body.profile ?? null;
-  if (profile && !profile.topics?.length) {
-    return NextResponse.json({ error: "Upload your resume first." }, { status: 400 });
+  // A profile that is sent must be a real one, checked and capped, as /api/resume signed it.
+  let profile: ResumeProfile | null = null;
+  if (body.profile != null) {
+    profile = cleanProfile(body.profile);
+    if (!profile) return NextResponse.json({ error: "Upload your resume first." }, { status: 400 });
+    if (!verifyProfile(profile, body.profileSignature)) {
+      return NextResponse.json({ error: "Please upload your resume again." }, { status: 400 });
+    }
   }
   if (!INTERVIEWERS.some((i) => i.id === body.interviewerId)) {
     return NextResponse.json({ error: "Unknown interviewer." }, { status: 400 });

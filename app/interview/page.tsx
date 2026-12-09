@@ -239,7 +239,7 @@ export default function InterviewPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         // ?relay=1 tries the server-side voice relay for this interview (rollout testing).
-        body: JSON.stringify({ profile: ready, noResume: failed, interviewerId, questions, retryTopic, mode, relay: new URLSearchParams(window.location.search).get("relay") === "1" }),
+        body: JSON.stringify({ profile: ready, profileSignature: ready ? store.getProfileSignature() : null, noResume: failed, interviewerId, questions, retryTopic, mode, relay: new URLSearchParams(window.location.search).get("relay") === "1" }),
       });
       const data = await res.json();
       // Left the page while the session was being set up: don't open the mic or a voice session.
