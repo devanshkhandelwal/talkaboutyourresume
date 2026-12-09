@@ -65,14 +65,19 @@ export type RelaySteer = { type: "RelaySteer"; steer: SteerSpec | null };
 // UpdateSpeak are not here: they would let a client pick a pricier model.
 // InjectAgentMessage and UpdatePrompt are not either: they carry text, so they come as
 // RelaySay and RelayPrompt, and the relay writes the text. Directives come as
-// RelaySteer, and the relay builds the UpdateThink itself.
+// RelaySteer, and the relay builds the UpdateThink itself. A FunctionCallResponse is
+// written by the relay too (FUNCTION_REPLIES): the browser only says which call it answers.
 const ALLOWED = new Set(["KeepAlive", "FunctionCallResponse"]);
 // The fields each message keeps: the relay sends Deepgram a copy with only these,
 // all strings, never the browser's own object. (extraAllowed in tests: InjectUserMessage.)
 const FIELDS: Record<string, string[]> = {
   KeepAlive: [],
-  FunctionCallResponse: ["id", "name", "content"],
   InjectUserMessage: ["content"],
+};
+/** The answer to each client-side function call, as the browser gives it in direct mode (lib/voice/agent.ts). */
+const FUNCTION_REPLIES: Record<string, string> = {
+  end_interview: "The interview has ended. Say nothing more.",
+  unknown: "Unknown function.",
 };
 const MAX_TEXT = 4000;
 // What one browser connection may send. Real use is a KeepAlive every 8 s, a
@@ -159,6 +164,8 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   let startMsg: RelayStart | null = null;
   /** A later part catching up on the session store (catchUp), once; settled for part 0. */
   let caughtUp: Promise<void> | null = null;
+  /** Client-side function calls Deepgram made on this connection and the browser hasn't answered: id → name. */
+  const requested = new Map<string, string>();
   let resolveStart: (() => void) | null = null;
   const started = new Promise<void>((r) => (resolveStart = r));
 
@@ -238,6 +245,15 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
       return;
     }
     if (msg.type === "RelayPrompt") return void addPrompt(msg.id, msg.profile, msg.signature);
+    if (msg.type === "FunctionCallResponse") {
+      // The relay's own reply, once, for a call Deepgram made; the browser's content goes
+      // nowhere (it would be text into the model).
+      const name = typeof msg.id === "string" ? requested.get(msg.id) : undefined;
+      if (name === undefined) return;
+      requested.delete(msg.id as string);
+      upstream.send(JSON.stringify({ type: "FunctionCallResponse", id: msg.id, name, content: name === "end_interview" ? FUNCTION_REPLIES.end_interview : FUNCTION_REPLIES.unknown }));
+      return;
+    }
     if (!msg.type || !allowed.has(msg.type)) return;
     const out = rebuild(msg as Record<string, unknown>);
     if (out) upstream.send(JSON.stringify(out));
@@ -357,11 +373,15 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   };
   const watchEnd = (raw: string) => {
     if (!raw.includes("FunctionCall") && !raw.includes("Agent")) return;
-    let msg: { type?: string; functions?: { id?: string; name?: string; arguments?: string }[] };
+    let msg: { type?: string; functions?: { id?: string; name?: string; arguments?: string; client_side?: boolean }[] };
     try {
       msg = JSON.parse(raw);
     } catch {
       return;
+    }
+    // The browser's answers are only accepted for calls Deepgram actually made.
+    if (msg.type === "FunctionCallRequest") {
+      for (const f of msg.functions ?? []) if (f?.client_side !== false && f?.id) requested.set(String(f.id), String(f.name));
     }
     if (msg.type === "AgentStartedSpeaking") voice.active = true;
     else if (msg.type === "AgentAudioDone") {
