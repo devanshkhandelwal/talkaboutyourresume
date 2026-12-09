@@ -19,6 +19,8 @@ export type VoiceSession = {
   profile?: ResumeProfile | null;
   questions?: string[];
   mode?: InterviewMode;
+  /** The prompt's marker for the app's notes (newNonce in lib/prompts.ts). Never sent to the browser. */
+  nonce?: string;
 };
 
 /** Time allowed past the interview length, for the goodbye and slow starts. */

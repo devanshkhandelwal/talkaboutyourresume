@@ -5,7 +5,7 @@ import { recording } from "./recording";
 import { readLevel } from "./level";
 import { AGENT_URL, type EndReason } from "@/lib/agentSettings";
 import type { Steer } from "@/lib/interviewControl";
-import { APP_LINES, promptAdditionText, thinkPrompt, type AppLineId, type PromptAddition } from "@/lib/prompts";
+import { APP_LINES, appNote, promptAdditionText, thinkPrompt, type AppLineId, type PromptAddition } from "@/lib/prompts";
 
 export type AgentStatus =
   | "connecting"
@@ -42,10 +42,13 @@ export type SilenceWatch = {
 
 const OUTPUT_RATE = 24000;
 
-/** How /api/session says to connect: through our voice relay, or straight to Deepgram. */
+/**
+ * How /api/session says to connect: through our voice relay, or straight to Deepgram.
+ * Direct mode also gets the nonce that marks the app's notes in the prompt (lib/prompts.ts).
+ */
 export type VoiceConnection =
   | { kind: "relay"; sessionId: string }
-  | { kind: "direct"; token: string; settings: unknown };
+  | { kind: "direct"; token: string; settings: unknown; nonce?: string };
 
 // A relay connection lives under 5 minutes (a Vercel Function on the Hobby plan).
 // Partway through, open the next one with the conversation so far, then switch
@@ -580,7 +583,7 @@ export class InterviewAgent {
     if (this.conn?.kind === "relay") {
       return this.sendJson(p.id === "resumeArrived" ? { type: "RelayPrompt", id: p.id, profile: p.profile, signature: p.signature } : { type: "RelayPrompt", id: p.id });
     }
-    this.appendPrompt(promptAdditionText(p));
+    this.appendPrompt(promptAdditionText(p, this.nonce()));
   }
 
   /** Direct mode: appends text to the prompt (UpdatePrompt) and keeps it for UpdateThink. */
@@ -620,7 +623,7 @@ export class InterviewAgent {
     this.steering = true;
     this.steers++;
     if (this.conn?.kind === "relay") return this.sendJson({ type: "RelaySteer", steer: s.spec });
-    if (!this.think) return this.appendPrompt(s.directive);
+    if (!this.think) return this.appendPrompt(appNote(s.directive, this.nonce()));
     this.sendThink(s.directive);
   }
 
@@ -636,8 +639,13 @@ export class InterviewAgent {
   /** The base prompt, anything appended since, the conversation so far, and at most one directive. */
   private sendThink(directive: string | null) {
     if (!this.think) return;
-    const prompt = thinkPrompt(this.think.prompt, this.promptAdditions, this.history, directive);
+    const prompt = thinkPrompt(this.think.prompt, this.promptAdditions, this.history, directive, this.nonce());
     this.sendJson({ type: "UpdateThink", think: { ...this.think, prompt } });
+  }
+
+  /** Direct mode: the nonce for the app's notes. (The relay keeps its own.) */
+  private nonce(): string | undefined {
+    return this.conn?.kind === "direct" ? this.conn.nonce : undefined;
   }
 
   /**

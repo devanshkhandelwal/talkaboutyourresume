@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { getInterviewer, INTERVIEWERS } from "@/lib/interviewers";
-import { buildInterviewerPrompt, isInterviewMode } from "@/lib/prompts";
+import { buildInterviewerPrompt, isInterviewMode, newNonce } from "@/lib/prompts";
 import { buildAgentSettings } from "@/lib/agentSettings";
 import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { screenQuestion } from "@/lib/screen";
@@ -102,6 +102,9 @@ export async function POST(req: NextRequest) {
   const questions = typed.filter((q) => !screenQuestion(q));
   // Without a resume, and none coming, the only interview left is the general one.
   const mode = !profile && body.noResume === true ? "general" : isInterviewMode(body.mode) ? body.mode : "mixed";
+  // Marks the app's notes and the conversation in the prompt (lib/prompts.ts). Through
+  // the relay it stays on the server, so a candidate can't say it.
+  const nonce = newNonce();
   const prompt = buildInterviewerPrompt({
     interviewer,
     profile,
@@ -110,6 +113,7 @@ export async function POST(req: NextRequest) {
     minutes: sessionMinutes,
     retryTopic,
     mode,
+    nonce,
   });
   const greetings = retryTopic
     ? ["Welcome back. Let's take another pass at one of your answers."]
@@ -121,12 +125,12 @@ export async function POST(req: NextRequest) {
     greeting: greetings[Math.floor(Math.random() * greetings.length)],
   });
 
-  let voice: { kind: "relay"; sessionId: string } | { kind: "direct"; token: string; settings: typeof settings };
+  let voice: { kind: "relay"; sessionId: string } | { kind: "direct"; token: string; settings: typeof settings; nonce: string };
   if (relayMode(body.relay === true)) {
     const sessionId = crypto.randomUUID();
     try {
       // The relay words its notes to the interviewer from these, not from the browser.
-      await createVoiceSession(sessionId, { settings, startedAt: Date.now(), maxMs: sessionMinutes * 60_000, profile, questions: mode === "resume" ? [] : questions, mode });
+      await createVoiceSession(sessionId, { settings, startedAt: Date.now(), maxMs: sessionMinutes * 60_000, profile, questions: mode === "resume" ? [] : questions, mode, nonce });
     } catch (err) {
       console.error("[session] couldn't create the voice session", err);
       return NextResponse.json({ error: "Couldn't start the voice session. Please try again." }, { status: 502 });
@@ -141,7 +145,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Couldn't start the voice session. Please try again." }, { status: 502 });
     }
 
-    voice = { kind: "direct", token: access_token, settings };
+    // Direct mode has the whole prompt anyway (it sends the Settings itself).
+    voice = { kind: "direct", token: access_token, settings, nonce };
   }
 
   after(async () => {

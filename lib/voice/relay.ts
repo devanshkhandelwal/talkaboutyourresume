@@ -259,7 +259,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     const move = spec ? actionFromSpec(spec, session!.questions ?? [], topics()) : null;
     const directive = move ? directiveFor(move.action, move.n, topics(), { followThrough: move.followThrough }) : null;
     if (closed || upstream?.readyState !== WebSocket.OPEN) return;
-    const prompt = thinkPrompt(baseThink.prompt, appended, history, directive);
+    const prompt = thinkPrompt(baseThink.prompt, appended, history, directive, session!.nonce);
     upstream.send(JSON.stringify({ type: "UpdateThink", think: { ...baseThink, prompt } }));
   };
 
@@ -281,8 +281,8 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     void writeExtras(o.sessionId, session!, extras).catch(() => {});
   };
   const additionText = (id: PromptAdditionId): string | null => {
-    if (id !== "resumeArrived") return promptAdditionText({ id });
-    return extras.profile ? promptAdditionText({ id, profile: extras.profile, signature: null, mode: session!.mode ?? "mixed" }) : null;
+    if (id !== "resumeArrived") return promptAdditionText({ id }, session!.nonce);
+    return extras.profile ? promptAdditionText({ id, profile: extras.profile, signature: null, mode: session!.mode ?? "mixed" }, session!.nonce) : null;
   };
   const additionTexts = () => extras.prompts.flatMap((id) => additionText(id) ?? []);
   const topics = () => {
@@ -439,7 +439,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
   if (closed) return;
   synced = o.part === 0;
   const appended = additionTexts();
-  const settings = continuationSettings(session.settings, history, appended);
+  const settings = continuationSettings(session.settings, history, appended, session.nonce);
   // For RelaySteer: the stored think config, without additions or the conversation.
   const baseThink = (structuredClone(session.settings) as { agent: { think: { prompt: string } } }).agent.think;
 
@@ -503,7 +503,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
 }
 
 /** The Settings for this part: the stored ones, plus the conversation so far and any prompt additions. */
-export function continuationSettings(stored: Record<string, unknown>, history: HistoryLine[], additions: string[]): Record<string, unknown> {
+export function continuationSettings(stored: Record<string, unknown>, history: HistoryLine[], additions: string[], nonce?: string): Record<string, unknown> {
   const settings = structuredClone(stored) as { agent: { greeting?: string; think: { prompt: string }; context?: unknown } };
   if (additions.length) settings.agent.think.prompt += "\n\n" + additions.join("\n\n");
 
@@ -520,7 +520,7 @@ export function continuationSettings(stored: Record<string, unknown>, history: H
     // recent turns as context, and all of it in the prompt (it only remembers a few).
     delete settings.agent.greeting;
     settings.agent.context = { messages: kept.map((m) => ({ type: "History", role: m.role, content: m.content.slice(0, MAX_TEXT) })) };
-    settings.agent.think.prompt = thinkPrompt(settings.agent.think.prompt, [], history);
+    settings.agent.think.prompt = thinkPrompt(settings.agent.think.prompt, [], history, null, nonce);
   }
   return settings;
 }
