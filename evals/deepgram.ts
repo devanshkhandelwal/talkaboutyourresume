@@ -72,6 +72,14 @@ export class DeepgramInterviewer {
     return reply;
   }
 
+  /**
+   * More from the candidate without waiting for a reply, like talking over the start
+   * of the interviewer's answer: the reply say() is waiting for may change or be cut.
+   */
+  alsoSay(text: string) {
+    this.send({ type: "InjectUserMessage", content: text });
+  }
+
   /** Makes the interviewer say an exact line (InjectAgentMessage); resolves once it's said. */
   speak(message: string): Promise<string> {
     const said = this.nextTurn();
