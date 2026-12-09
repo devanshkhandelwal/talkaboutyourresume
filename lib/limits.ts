@@ -15,20 +15,59 @@ const TOKEN = upstashEnv("TOKEN");
 
 export const redisEnabled = Boolean(URL_ && TOKEN);
 
-/** One Upstash command, e.g. ["GET", key]. Returns null when Redis isn't configured. */
-export async function redis(command: (string | number)[]): Promise<unknown> {
-  if (!redisEnabled) return null;
-  const res = await fetch(URL_!, {
+/** A slow Redis must not hold a request open: give up and let the caller decide. */
+const REDIS_TIMEOUT_MS = 1500;
+
+type Command = (string | number)[];
+
+async function upstash(path: string, body: unknown): Promise<unknown> {
+  const res = await fetch(`${URL_!.replace(/\/$/, "")}${path}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify(command),
+    body: JSON.stringify(body),
     cache: "no-store",
-    signal: AbortSignal.timeout(1500),
+    signal: AbortSignal.timeout(REDIS_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`Upstash error ${res.status}`);
-  const data = (await res.json()) as { result: unknown };
+  return res.json();
+}
+
+/** One Upstash command, e.g. ["GET", key]. Returns null when Redis isn't configured. */
+export async function redis(command: Command): Promise<unknown> {
+  if (!redisEnabled) return null;
+  const data = (await upstash("", command)) as { result: unknown };
   return data.result;
 }
+
+/**
+ * Several commands as one transaction (Upstash's MULTI/EXEC endpoint): all of them
+ * or none, so a counter can't be left without its expiry. Returns each result.
+ */
+export async function redisTx(commands: Command[]): Promise<unknown[]> {
+  if (!redisEnabled) return commands.map(() => null);
+  const data = (await upstash("/multi-exec", commands)) as { result?: unknown; error?: string }[];
+  if (!Array.isArray(data)) throw new Error("Upstash error: unexpected transaction reply");
+  return data.map((r) => {
+    if (r.error) throw new Error(`Upstash error: ${r.error}`);
+    return r.result;
+  });
+}
+
+/**
+ * A number from the environment. A typo ("abc", "-1") falls back to the default
+ * with a warning instead of becoming NaN, which would lock everyone out.
+ */
+export function envNumber(name: string, fallback: number, min = 0): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < min) {
+    console.warn(`[limits] ${name}="${raw}" isn't a number >= ${min}; using ${fallback}.`);
+    return fallback;
+  }
+  return n;
+}
+export const envInt = (name: string, fallback: number, min = 0) => Math.floor(envNumber(name, fallback, min));
 
 // Days are counted in Eastern Time, so the /stats page lines up with the owner's day.
 export const STATS_TIME_ZONE = "America/New_York";
@@ -46,18 +85,30 @@ export function clientIp(req: NextRequest): string {
   );
 }
 
+/** Adds one to a counter and gives it an expiry if it has none, in one transaction. Returns the new count. */
+export async function incrWithTtl(key: string, ttlSeconds: number): Promise<number> {
+  const [count] = await redisTx([
+    ["INCR", key],
+    ["EXPIRE", key, ttlSeconds, "NX"],
+  ]);
+  return Number(count);
+}
+
 /** Counts one use of `kind` by this IP today; true while it's within `limit`. */
 async function takeDaily(kind: string, ip: string, limit: number): Promise<boolean> {
   if (!redisEnabled) return true;
   const key = `${kind}:${easternDay()}:${ip}`;
-  const count = Number(await redis(["INCR", key]));
-  if (count === 1) await redis(["EXPIRE", key, 60 * 60 * 26]);
-  return count <= limit;
+  return (await incrWithTtl(key, 60 * 60 * 26)) <= limit;
 }
+
+// Read once at load, so a bad value is reported once and never becomes NaN.
+const DAILY_INTERVIEWS_PER_IP = envInt("DAILY_INTERVIEWS_PER_IP", 3);
+const DAILY_RESUME_READS_PER_IP = envInt("DAILY_RESUME_READS_PER_IP", 15);
+const DAILY_FEEDBACK_PER_IP = envInt("DAILY_FEEDBACK_PER_IP", 15);
 
 /** Returns true if this IP is still under its daily interview limit. */
 export function takeDailyInterview(ip: string): Promise<boolean> {
-  return takeDaily("interviews", ip, Number(process.env.DAILY_INTERVIEWS_PER_IP || 3));
+  return takeDaily("interviews", ip, DAILY_INTERVIEWS_PER_IP);
 }
 
 /**
@@ -66,10 +117,10 @@ export function takeDailyInterview(ip: string): Promise<boolean> {
  * each reading a resume and writing one report, with room for retries.
  */
 export function takeDailyResumeRead(ip: string): Promise<boolean> {
-  return takeDaily("resume-reads", ip, Number(process.env.DAILY_RESUME_READS_PER_IP || 15));
+  return takeDaily("resume-reads", ip, DAILY_RESUME_READS_PER_IP);
 }
 export function takeDailyFeedback(ip: string): Promise<boolean> {
-  return takeDaily("feedback", ip, Number(process.env.DAILY_FEEDBACK_PER_IP || 15));
+  return takeDaily("feedback", ip, DAILY_FEEDBACK_PER_IP);
 }
 
 export async function saveEmail(email: string, meta: Record<string, string>) {
@@ -105,8 +156,10 @@ export async function trackEvent(event: UsageEvent): Promise<void> {
   if (!redisEnabled) return;
   try {
     const key = `events:${easternDay()}`;
-    await redis(["HINCRBY", key, event, 1]);
-    await redis(["EXPIRE", key, 60 * 60 * 24 * 400]);
+    await redisTx([
+      ["HINCRBY", key, event, 1],
+      ["EXPIRE", key, 60 * 60 * 24 * 400],
+    ]);
   } catch (err) {
     console.error("[track]", event, err);
   }
@@ -147,9 +200,11 @@ export async function trackUpload(file: File, outcome: UploadOutcome): Promise<v
   if (!redisEnabled) return;
   const entry: UploadRecord = { at: new Date().toISOString(), type: uploadType(file), bytes: file.size, outcome };
   try {
-    await redis(["LPUSH", UPLOADS_KEY, JSON.stringify(entry)]);
-    await redis(["LTRIM", UPLOADS_KEY, 0, UPLOADS_KEPT - 1]);
-    await redis(["EXPIRE", UPLOADS_KEY, 60 * 60 * 24 * 400]);
+    await redisTx([
+      ["LPUSH", UPLOADS_KEY, JSON.stringify(entry)],
+      ["LTRIM", UPLOADS_KEY, 0, UPLOADS_KEPT - 1],
+      ["EXPIRE", UPLOADS_KEY, 60 * 60 * 24 * 400],
+    ]);
   } catch (err) {
     console.error("[track upload]", err);
   }

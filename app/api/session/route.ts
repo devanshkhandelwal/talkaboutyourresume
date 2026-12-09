@@ -4,7 +4,7 @@ import { buildInterviewerPrompt, isInterviewMode, newNonce } from "@/lib/prompts
 import { buildAgentSettings } from "@/lib/agentSettings";
 import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { screenQuestion } from "@/lib/screen";
-import { clientIp, takeDailyInterview, trackEvent } from "@/lib/limits";
+import { clientIp, envInt, takeDailyInterview, trackEvent } from "@/lib/limits";
 import { createVoiceSession, relayAvailable } from "@/lib/voice/sessions";
 import { directTokenTtl, grantDeepgramToken } from "@/lib/voice/token";
 import type { ResumeProfile } from "@/lib/types";
@@ -85,7 +85,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const minutes = Number(process.env.MAX_INTERVIEW_MINUTES || 15);
+  const minutes = envInt("MAX_INTERVIEW_MINUTES", 15, 1);
   // The answer to retry comes back from the browser: untrusted text, so no tags, and the
   // prompt treats it as data (lib/prompts.ts).
   const retryTopic = typeof body.retryTopic === "string" ? body.retryTopic.replace(/</g, " less than ").replace(/>/g, " greater than ").replace(/\s+/g, " ").trim().slice(0, 300) || undefined : undefined;
