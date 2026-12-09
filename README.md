@@ -91,7 +91,7 @@ Where data goes:
 
 | Provider | What it gets | Retention |
 |---|---|---|
-| Anthropic | Resume text with emails, phone numbers, street addresses and profile links removed (Haiku reads it); after the call, the transcript, resume topics and planned answers (Sonnet writes feedback) | Per [Anthropic's policy](https://www.anthropic.com/legal/privacy) |
+| Anthropic | Resume text with most contact details removed (emails, phone numbers, profile links, the header's street address and ZIP; best effort, `lib/redact.ts`) (Haiku reads it); after the call, the transcript, resume topics and planned answers (Sonnet writes feedback) | Per [Anthropic's policy](https://www.anthropic.com/legal/privacy) |
 | Deepgram | Mic audio, through our relay; the interviewer prompt (first name, headline, resume topics and flags, custom questions) and the whole conversation, which Deepgram passes to Claude as the think model. Every session sets `mip_opt_out` | Per [Deepgram's policy](https://deepgram.com/privacy) |
 | Clerk (signed in) | Google account name, email, picture | Per [Clerk's policy](https://clerk.com/legal/privacy) |
 | Vercel | Hosting request logs (IP addresses); cookieless Web Analytics | Per [Vercel's policy](https://vercel.com/legal/privacy-policy) |

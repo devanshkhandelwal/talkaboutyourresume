@@ -29,8 +29,8 @@ export default function Privacy() {
         <h2 style={H2}>Anthropic (reads your resume, writes feedback)</h2>
         <ul className="muted" style={UL}>
           <li>
-            When you pick a file, its text goes to Anthropic&apos;s Claude to pick out what to ask about. We first remove emails, phone numbers, street
-            addresses and profile links. The interviewer only gets your first name.
+            When you pick a file, its text goes to Anthropic&apos;s Claude to pick out what to ask about. We first remove most contact details: emails,
+            phone numbers, profile links, and the street address at the top. The interviewer only gets your first name.
           </li>
           <li>After the interview, the transcript, the resume topics and any planned answers you wrote go to Claude to write your feedback.</li>
           <li>
