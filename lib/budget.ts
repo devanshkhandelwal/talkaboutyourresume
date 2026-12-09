@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { sendAlert } from "./alerts";
 import { COST_RATES } from "./config";
 import { claudeCost } from "./pricing";
@@ -40,9 +40,7 @@ async function addSpend(usd: number, key = spendKey()): Promise<number> {
     ["INCRBYFLOAT", key, usd.toFixed(6)],
     ["EXPIRE", key, KEEP_SECONDS, "NX"],
   ]);
-  const after = Number(total);
-  if (usd > 0) await alertIfCrossed(after - usd, after);
-  return after;
+  return Number(total);
 }
 
 /**
@@ -51,8 +49,11 @@ async function addSpend(usd: number, key = spendKey()): Promise<number> {
  */
 export async function reserveInterview(usd: number, key: string): Promise<boolean> {
   if (!limitsOn()) return true;
-  const after = await addSpend(usd, key);
-  if (after - usd < DAILY_BUDGET_USD) return true;
+  const total = await addSpend(usd, key);
+  if (total - usd < DAILY_BUDGET_USD) {
+    alertLater(key);
+    return true;
+  }
   await refundInterview(usd, key);
   return false;
 }
@@ -80,6 +81,7 @@ export async function settleInterview(interviewId: string, actualSeconds: number
     const first = await redis(["SET", `interview:${interviewId}:settled`, actual.toFixed(6), "NX", "EX", KEEP_SECONDS]);
     if (first !== "OK") return "already";
     await addSpend(actual - r.usd, r.spendKey);
+    if (actual > r.usd) alertLater(r.spendKey);
     return "settled";
   } catch (err) {
     console.error("[budget] couldn't settle an interview", err);
@@ -91,23 +93,43 @@ export async function settleInterview(interviewId: string, actualSeconds: number
 export async function recordClaudeSpend(usage: ClaudeUsage): Promise<void> {
   try {
     if (!limitsOn()) return;
-    await addSpend(claudeCost(usage));
+    const key = spendKey();
+    await addSpend(claudeCost(usage), key);
+    // Callers already run this in after(), past the response.
+    await checkBudgetAlerts(key);
   } catch (err) {
     console.error("[budget] couldn't record spend", err);
   }
 }
 
-async function alertIfCrossed(before: number, after: number) {
-  for (const share of ALERT_AT) {
-    const line = share * DAILY_BUDGET_USD;
-    if (before >= line || after < line) continue;
-    // Once a day per threshold, however many instances cross it together.
-    const first = await redis(["SET", `${spendKey()}:alert:${share * 100}`, "1", "NX", "EX", KEEP_SECONDS]).catch(() => null);
-    if (first !== "OK") continue;
-    await sendAlert(
-      share >= 1
-        ? `Daily budget reached: about $${after.toFixed(2)} of $${DAILY_BUDGET_USD}. Interviews, resume reads and feedback are paused until midnight Eastern.`
-        : `${share * 100}% of today's budget used: about $${after.toFixed(2)} of $${DAILY_BUDGET_USD}.`,
-    );
+/**
+ * Checks the alerts once the response has gone out (Next's after()), so a webhook
+ * never delays a request and a reservation refunded later in the request never
+ * counts. Outside a request (scripts) it runs right away.
+ */
+function alertLater(key: string) {
+  try {
+    after(() => checkBudgetAlerts(key));
+  } catch {
+    void checkBudgetAlerts(key);
+  }
+}
+
+/** Alerts, once a day each, on every threshold the day's settled total has reached. Never throws. */
+export async function checkBudgetAlerts(key = spendKey()): Promise<void> {
+  try {
+    const total = Number((await redis(["GET", key])) ?? 0);
+    for (const share of ALERT_AT) {
+      if (total < share * DAILY_BUDGET_USD) continue;
+      // Once a day per threshold, however many instances see it together.
+      if ((await redis(["SET", `${key}:alert:${share * 100}`, "1", "NX", "EX", KEEP_SECONDS])) !== "OK") continue;
+      await sendAlert(
+        share >= 1
+          ? `Daily budget reached: about $${total.toFixed(2)} of $${DAILY_BUDGET_USD}. Interviews, resume reads and feedback are paused until midnight Eastern.`
+          : `${share * 100}% of today's budget used: about $${total.toFixed(2)} of $${DAILY_BUDGET_USD}.`,
+      );
+    }
+  } catch (err) {
+    console.error("[budget] couldn't check alerts", err);
   }
 }
