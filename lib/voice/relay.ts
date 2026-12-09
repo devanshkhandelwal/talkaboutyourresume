@@ -1,7 +1,7 @@
 import type { RawData, WebSocket as ClientSocket } from "ws";
 import { AGENT_URL } from "@/lib/agentSettings";
 import { thinkPrompt } from "@/lib/prompts";
-import { claimPart, endVoiceSession, getVoiceSession, leaseStatus, releasePart, sessionDeadline } from "./sessions";
+import { claimPart, endVoiceSession, getVoiceSession, leaseStatus, releasePart, sessionDeadline, setVoiceSessionEnding } from "./sessions";
 
 // The voice relay: the browser talks to this server, and this server talks to
 // Deepgram with the real API key. That puts the interview's limits on the server:
@@ -278,6 +278,8 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
       const call = msg.functions?.find((f) => f?.name === "end_interview");
       if (!call) return;
       ending = { id: String(call.id), at: Date.now() };
+      // No new part (and no new Deepgram session) while the closing line plays.
+      void setVoiceSessionEnding(o.sessionId, true).catch((err) => log("couldn't mark the session ending", { error: String(err) }));
       tryEnd();
       // A crisis message (reason "wellbeing") may be long: give it longer.
       let reason: unknown;
@@ -293,6 +295,7 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
       ending = null;
       clearTimeout(endTimer);
       clearTimeout(endCap);
+      void setVoiceSessionEnding(o.sessionId, false).catch((err) => log("couldn't clear the ending mark", { error: String(err) }));
     }
   };
 

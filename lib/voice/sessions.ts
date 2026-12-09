@@ -66,6 +66,7 @@ const LEASE_TTL_S = 60 * 60;
 // KEYS[1] lease; ARGV part, conn, now, HANDOVER_MS, ttl. 1 if claimed, -1 if the interview has ended.
 const CLAIM = `
 if redis.call('HEXISTS', KEYS[1], 'ended') == 1 then return -1 end
+if redis.call('HEXISTS', KEYS[1], 'ending') == 1 then return 0 end
 local latest = tonumber(redis.call('HGET', KEYS[1], 'part') or '-1')
 if tonumber(ARGV[1]) ~= latest + 1 then return 0 end
 local prevAt = tonumber(redis.call('HGET', KEYS[1], 'prevAt') or '0')
@@ -97,11 +98,19 @@ redis.call('HSET', KEYS[1], 'ended', '1')
 redis.call('DEL', KEYS[2])
 return 3`;
 
-type Lease = { part?: string; conn?: string; prev?: string; prevAt?: string; ended?: string };
-// The same steps on the process-local map, for development without Redis.
+type Lease = { part?: string; conn?: string; prev?: string; prevAt?: string; ended?: string; ending?: string; expires?: number };
+// The same steps on the process-local map, for development without Redis. Entries
+// expire like the Redis hash does (pruned on each claim).
 const memoryLeases = new Map<string, Lease>();
+const memoryLease = (id: string): Lease => {
+  const lease = memoryLeases.get(id) ?? {};
+  lease.expires = Date.now() + LEASE_TTL_S * 1000;
+  memoryLeases.set(id, lease);
+  return lease;
+};
 function memoryClaim(l: Lease, part: number, conn: string, now: number): number {
   if (l.ended) return -1;
+  if (l.ending) return 0;
   if (part !== Number(l.part ?? -1) + 1) return 0;
   if (Number(l.prevAt ?? 0) > 0 && now - Number(l.prevAt) < HANDOVER_MS) return 0;
   if (l.conn) Object.assign(l, { prev: l.conn, prevAt: String(now) });
@@ -136,9 +145,9 @@ export async function claimPart(id: string, part: number, conn: string): Promise
   let result: number;
   if (redisEnabled) result = Number(await redis(["EVAL", CLAIM, 1, leaseKey(id), part, conn, now, HANDOVER_MS, LEASE_TTL_S]));
   else {
-    const lease = memoryLeases.get(id) ?? {};
-    memoryLeases.set(id, lease);
-    result = memoryClaim(lease, part, conn, now);
+    for (const [k, l] of memoryLeases) if ((l.expires ?? 0) < now) memoryLeases.delete(k);
+    for (const [k, v] of memory) if (v.expires < now) memory.delete(k);
+    result = memoryClaim(memoryLease(id), part, conn, now);
   }
   return result === 1 ? "claimed" : result === -1 ? "ended" : "refused";
 }
@@ -173,9 +182,20 @@ export async function endVoiceSession(id: string): Promise<void> {
     await redis(["EXPIRE", leaseKey(id), LEASE_TTL_S]);
     await redis(["DEL", key(id)]);
   } else {
-    memoryLeases.set(id, { ...memoryLeases.get(id), ended: "1" });
+    memoryLease(id).ended = "1";
     memory.delete(key(id));
   }
+}
+
+/**
+ * While the interviewer's closing line plays after end_interview: no new part may
+ * claim the interview, so no new Deepgram session opens in that window. Cleared if
+ * the call is cancelled.
+ */
+export async function setVoiceSessionEnding(id: string, ending: boolean): Promise<void> {
+  if (redisEnabled) await redis(ending ? ["HSET", leaseKey(id), "ending", "1"] : ["HDEL", leaseKey(id), "ending"]);
+  else if (ending) memoryLease(id).ending = "1";
+  else delete memoryLease(id).ending;
 }
 
 /** Whether the interview has ended (see endVoiceSession). */
