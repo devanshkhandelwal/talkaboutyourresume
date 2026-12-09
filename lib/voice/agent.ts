@@ -6,6 +6,7 @@ import { readLevel } from "./level";
 import { AGENT_URL, type EndReason } from "@/lib/agentSettings";
 import type { Steer } from "@/lib/interviewControl";
 import { APP_LINES, appNote, promptAdditionText, thinkPrompt, type AppLineId, type PromptAddition } from "@/lib/prompts";
+import { CRISIS_LINE } from "@/lib/crisis";
 
 export type AgentStatus =
   | "connecting"
@@ -28,6 +29,8 @@ export type AgentEvents = {
   onInterviewerEnded?: (reason: EndReason) => void;
   /** The candidate stayed quiet through the nudge and the warning (see watchSilence). */
   onSilenceEnd?: () => void;
+  /** The wellbeing exit started (see wellbeingExit): stop everything else the app would say. */
+  onWellbeing?: () => void;
 };
 
 /** What to do when the candidate goes quiet (see watchSilence). */
@@ -57,6 +60,8 @@ const ROLLOVER_PREPARE_MS = 225_000;
 const ROLLOVER_FORCE_MS = 275_000;
 /** 100 ms of 16 kHz, 16-bit mono silence, to keep a waiting connection alive. */
 const SILENCE = new ArrayBuffer(3200);
+/** The wellbeing exit ends the call by then even if CRISIS_LINE couldn't be said; the results page has the same help. */
+const WELLBEING_MAX_MS = 60_000;
 
 /**
  * Thin wrapper around Deepgram's Voice Agent websocket.
@@ -121,6 +126,9 @@ export class InterviewAgent {
   private silence: SilenceWatch | null = null;
   private silenceStep = 0;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The wellbeing exit: off, waiting to say CRISIS_LINE, sent, or said (ends once it has played). */
+  private wellbeing: "off" | "waiting" | "sent" | "said" = "off";
+  private wellbeingTimers: ReturnType<typeof setTimeout>[] = [];
 
   constructor(private events: AgentEvents) {}
 
@@ -171,7 +179,9 @@ export class InterviewAgent {
       // Keep sending while muted: the mic track is disabled, so this is silence, and
       // Deepgram closes sessions that receive no audio for a while.
       if (this.ws?.readyState !== WebSocket.OPEN) return;
-      this.ws.send(ev.data);
+      // Once the wellbeing exit starts, the interview is over: silence, so nothing the
+      // candidate says starts another reply or talks over CRISIS_LINE.
+      this.ws.send(this.wellbeing === "off" ? ev.data : new ArrayBuffer(ev.data.byteLength));
     };
     return true;
   }
@@ -410,6 +420,7 @@ export class InterviewAgent {
           if (this.conn?.kind === "relay") this.sendJson({ type: "RelaySteer", steer: null });
           else this.sendThink(null);
         }
+        if (msg.role === "assistant" && msg.content === CRISIS_LINE && this.wellbeing === "sent") this.wellbeing = "said";
         if (msg.role && msg.content) {
           const line: TranscriptLine = { role: msg.role, content: msg.content };
           this.history.push({ role: msg.role, content: msg.content });
@@ -466,6 +477,9 @@ export class InterviewAgent {
           this.agentThinking = false;
           this.userSpokeSinceAgent = false;
           if (!this.ended) this.events.onStatus(this.muted ? "muted" : "listening");
+          // The wellbeing exit: CRISIS_LINE has played, so hang up; or say it now.
+          if (this.wellbeing === "said") this.wellbeingTimers.push(setTimeout(() => this.endWellbeing(), 600));
+          else if (this.wellbeing === "waiting") this.sayWellbeing();
           // The interviewer just finished talking: the natural moment to close.
           if (this.pendingClose) this.flushClose();
           // If the interviewer just said its closing line, hang up shortly after.
@@ -479,7 +493,11 @@ export class InterviewAgent {
       }
       case "InjectionRefused":
         // Someone was talking; try the close again at the next pause.
-        if (this.lastClose && !this.pendingClose) this.pendingClose = this.lastClose;
+        if (this.wellbeing === "sent") {
+          // CRISIS_LINE must be said: try again shortly, as well as at the next pause.
+          this.wellbeing = "waiting";
+          this.wellbeingTimers.push(setTimeout(() => this.sayWellbeing(), 1000));
+        } else if (this.lastClose && !this.pendingClose) this.pendingClose = this.lastClose;
         break;
       case "FunctionCallRequest":
         for (const f of msg.functions ?? []) {
@@ -496,12 +514,18 @@ export class InterviewAgent {
             // keep the default
           }
           this.sendJson({ type: "FunctionCallResponse", id: f.id, name: f.name, content: "The interview has ended. Say nothing more." });
+          // Wellbeing: the app says CRISIS_LINE and ends after it, whatever happens to this call.
+          if (reason === "wellbeing" || this.wellbeing !== "off") {
+            this.wellbeingExit();
+            continue;
+          }
           this.pendingEnd = { id: f.id, reason };
           this.scheduleEnd(2500);
         }
         break;
       case "FunctionCallCancelled":
         // The candidate kept talking before their turn was confirmed: the call is void.
+        // Not a wellbeing exit, which latches once started (wellbeingExit).
         if (this.pendingEnd && msg.functions?.some((f) => f.id === this.pendingEnd!.id)) {
           this.pendingEnd = null;
           if (this.endTimer) clearTimeout(this.endTimer);
@@ -599,13 +623,14 @@ export class InterviewAgent {
    * "wrap up" instructions, so the app decides when the interview closes.
    */
   closeAtNextPause(prompt: PromptAddition, line: AppLineId) {
+    if (this.wellbeing !== "off") return;
     this.pendingClose = { prompt, line };
     if (!this.agentSpeaking && !this.agentThinking && !this.userSpokeSinceAgent) this.flushClose();
   }
 
   private flushClose() {
     const close = this.pendingClose;
-    if (!close || this.ended) return;
+    if (!close || this.ended || this.wellbeing !== "off") return;
     this.pendingClose = null;
     this.lastClose = close;
     if (close.prompt) this.addPrompt(close.prompt);
@@ -618,6 +643,7 @@ export class InterviewAgent {
    * Through the relay only the spec goes; the server words the directive.
    */
   steer(s: Steer) {
+    if (this.wellbeing !== "off") return;
     // UpdateThink replaces the prompt, so only this directive is in it, and it comes
     // out again after the next reply. (UpdatePrompt would pile directives up.)
     this.steering = true;
@@ -654,7 +680,7 @@ export class InterviewAgent {
    * replaces it if both are pending.
    */
   sayAtNextPause(line: AppLineId) {
-    if (this.pendingClose?.prompt) return;
+    if (this.pendingClose?.prompt || this.wellbeing !== "off") return;
     this.pendingClose = { line };
     if (!this.agentSpeaking && !this.agentThinking && !this.userSpokeSinceAgent) this.flushClose();
   }
@@ -672,7 +698,7 @@ export class InterviewAgent {
   private armSilence() {
     this.clearSilence();
     const w = this.silence;
-    if (!w || this.ended || this.pendingEnd) return;
+    if (!w || this.ended || this.pendingEnd || this.wellbeing !== "off") return;
     const ms = [w.nudgeMs, w.warnMs, w.endMs][this.silenceStep];
     this.silenceTimer = setTimeout(() => {
       this.silenceTimer = null;
@@ -694,10 +720,46 @@ export class InterviewAgent {
   /**
    * Have the interviewer say one of the app's lines (APP_LINES) now. Through the relay
    * only the id goes (RelaySay), and the server speaks its own copy of the line.
+   * Nothing but CRISIS_LINE once the wellbeing exit starts.
    */
   say(id: AppLineId) {
+    if (this.wellbeing !== "off") return;
     if (this.conn?.kind === "relay") this.sendJson({ type: "RelaySay", id });
     else this.sendJson({ type: "InjectAgentMessage", message: APP_LINES[id] });
+  }
+
+  /**
+   * The candidate may be in crisis: they said something lib/crisis.ts flags, or the
+   * interviewer called end_interview("wellbeing"). It latches, even if that function
+   * call is later cancelled: nothing else the app would say is said (close, move-on,
+   * silence lines), the candidate's mic stops reaching the interviewer, the app says
+   * CRISIS_LINE, and the call ends with "wellbeing" once it has played.
+   */
+  wellbeingExit() {
+    if (this.wellbeing !== "off" || this.ended) return;
+    this.wellbeing = "waiting";
+    this.pendingClose = this.lastClose = null;
+    this.pendingEnd = null;
+    if (this.endTimer) clearTimeout(this.endTimer);
+    this.clearSilence();
+    this.silence = null;
+    this.events.onWellbeing?.();
+    this.wellbeingTimers.push(setTimeout(() => this.endWellbeing(), WELLBEING_MAX_MS));
+    this.sayWellbeing();
+  }
+
+  /** Says CRISIS_LINE unless the interviewer is still talking (AgentAudioDone tries again). */
+  private sayWellbeing() {
+    if (this.wellbeing !== "waiting" || this.ended || this.agentSpeaking) return;
+    this.wellbeing = "sent";
+    this.sendJson({ type: "InjectAgentMessage", message: CRISIS_LINE });
+  }
+
+  private endWellbeing() {
+    if (this.ended) return;
+    this.wellbeingTimers.forEach(clearTimeout);
+    this.wellbeingTimers = [];
+    this.events.onInterviewerEnded?.("wellbeing");
   }
 
   /**
@@ -742,6 +804,7 @@ export class InterviewAgent {
     if (this.keepAlive) clearInterval(this.keepAlive);
     if (this.endTimer) clearTimeout(this.endTimer);
     this.clearSilence();
+    this.wellbeingTimers.forEach(clearTimeout);
     this.rolloverTimers.forEach(clearTimeout);
     this.dropNext();
     this.stopPlayback();

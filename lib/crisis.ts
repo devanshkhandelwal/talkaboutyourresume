@@ -74,3 +74,11 @@ const normalize = (text: string) => text.toLowerCase().replace(/[’‘`]/g, "'"
 export function isCrisis(text: string): boolean {
   return CRISIS.test(normalize(text).replace(NOT_CRISIS, " "));
 }
+
+/**
+ * What the app says, word for word, when the candidate may be in crisis, before it
+ * ends the call. "988" is spelled out: the voice can read the digits as "nine
+ * hundred eighty-eight". Worded so it still fits if the detector misread them.
+ */
+export const CRISIS_LINE =
+  "I'm going to stop the interview here, because something you said matters more than any practice. I'm an AI practice tool, and you deserve support from a real person. In the US, you can call or text nine-eight-eight, any time, day or night. Outside the US, call your local emergency number, or find a helpline near you at find a helpline dot com. If you're in danger right now, please call emergency services. You'll see all of this on the next screen too.";

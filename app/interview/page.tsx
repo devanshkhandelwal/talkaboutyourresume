@@ -10,6 +10,7 @@ import { costLedger } from "@/lib/cost";
 import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
 import { DEFAULT_POLICY, InterviewController, topicsOf } from "@/lib/interviewControl";
+import { isCrisis } from "@/lib/crisis";
 import { CLOSING_LINE, GOODBYE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
 import { store } from "@/lib/store";
@@ -63,6 +64,8 @@ export default function InterviewPage() {
   /** Interviewer replies since the closing line, or null before it's been said. */
   const repliesAfterClose = useRef<number | null>(null);
   const saidGoodbye = useRef(false);
+  /** The candidate may be in crisis: the app is saying CRISIS_LINE and ending (lib/crisis.ts). */
+  const wellbeing = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const camStream = useRef<MediaStream | null>(null);
   const micCheckRef = useRef<MicCheck | null>(null);
@@ -272,13 +275,16 @@ export default function InterviewPage() {
       const agent = new InterviewAgent({
         onStatus: setStatus,
         onTurnStart: () => {
-          if (wrapping.current || !controller) return;
+          if (wrapping.current || wellbeing.current || !controller) return;
           const steer = controller.beforeAnswer();
           if (steer) agentRef.current?.steer(steer);
         },
         onLine: (line) => {
           linesRef.current = [...linesRef.current, line];
           setLines(linesRef.current);
+          // Checked in code on every line, not left to the model (see lib/crisis.ts).
+          if (line.role === "user" && isCrisis(line.content)) agentRef.current?.wellbeingExit();
+          if (wellbeing.current) return;
           // A silence nudge isn't a reply: keep it out of the controller and the close.
           if (line.role === "assistant" && silenceLines.has(line.content)) return;
           if (controller && !wrapping.current) {
@@ -302,8 +308,17 @@ export default function InterviewPage() {
         onError: (msg) => setError(msg),
         onVoiceTime: (ms) => costLedger.addVoiceMs(ms),
         onInterviewerEnded: (reason) => {
-          endedByRef.current = { by: "interviewer", reason };
+          endedByRef.current = { by: "interviewer", reason: wellbeing.current ? "wellbeing" : reason };
           finishRef.current();
+        },
+        // Latches: whatever ends the call from here (the agent, the End button), it's a wellbeing exit.
+        onWellbeing: () => {
+          wellbeing.current = true;
+          endedByRef.current = { by: "interviewer", reason: "wellbeing" };
+          controller?.stop();
+          // No close, goodbye or time-up from here; the agent ends the call after CRISIS_LINE.
+          timers.current.forEach(clearTimeout);
+          timers.current = [];
         },
         onSilenceEnd: () => {
           endedByRef.current = { by: "interviewer", reason: "inactive" };

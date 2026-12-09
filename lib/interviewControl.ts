@@ -416,12 +416,21 @@ export class InterviewController {
   private followThrough: Action | null = null;
   /** The directive out now is a follow-through: no second spoken line if it's ignored. */
   private throughNow = false;
+  /** The interview is ending for the candidate's wellbeing (lib/crisis.ts): no more steering. */
+  private stopped = false;
   readonly log: { line: number; event: string }[] = [];
 
   constructor(private o: ControllerOptions) {}
 
   get notes(): Note[] {
     return this.s.notes;
+  }
+
+  /** Stops for good: no more directives or move-on lines, and nothing queued goes out. */
+  stop() {
+    this.stopped = true;
+    this.expected = this.queued = null;
+    this.log.push({ line: this.lines, event: "stopped" });
   }
 
   /** The resume finished being read after the interview began: its topics can be moved to from now on. */
@@ -452,7 +461,7 @@ export class InterviewController {
 
   /** The candidate started answering. Returns a directive to send now, or null. */
   beforeAnswer(): Steer | null {
-    if (this.expected || this.s.story === "warmup") return null;
+    if (this.stopped || this.expected || this.s.story === "warmup") return null;
     if (this.followThrough) {
       const action = this.followThrough;
       this.followThrough = null;
@@ -483,6 +492,7 @@ export class InterviewController {
 
   /** The candidate's answer, once transcribed. */
   onCandidate(text: string) {
+    if (this.stopped) return;
     const grade = checkRepeatClaim(
       gradeAnswer(text, this.lastQuestion, { warmup: this.s.story === "warmup", said: this.said }),
       this.lastQuestion,
@@ -509,6 +519,7 @@ export class InterviewController {
    * say at the next pause when a move-on was due and this reply stayed on the story.
    */
   onInterviewer(text: string): MoveOnLineId | null {
+    if (this.stopped) return null;
     // Our own move-on line coming back from the voice service: already recorded.
     if (isMoveOnLine(text)) return null;
     let fallback: MoveOnLineId | null = null;
