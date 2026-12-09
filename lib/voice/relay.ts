@@ -70,8 +70,13 @@ const MAX_HISTORY_CHARS = 60_000;
 const START_TIMEOUT_MS = 10_000;
 /** How often a connection checks whether a newer part replaced it. */
 const SUPERSEDE_CHECK_MS = 15_000;
-/** How long an older part may overlap a newer one before it's closed. */
-const OVERLAP_MS = 20_000;
+/**
+ * How long an older part may overlap a newer one before it's closed. The browser
+ * opens the next part 225 s into a connection and switches at a quiet moment, by
+ * 275 s at the latest (lib/voice/agent.ts), so up to about 50 s after the newer part
+ * claimed; closing sooner cut long answers off. HANDOVER_MS in sessions.ts covers this.
+ */
+const OVERLAP_MS = 60_000;
 /** After end_interview: how long to wait at least, and at most (longer for a crisis message). */
 const END_GRACE_MS = 8_000;
 const END_MAX_MS = 30_000;

@@ -55,8 +55,12 @@ export const sessionDeadline = (s: VoiceSession) => s.startedAt + s.maxMs + GRAC
 // Each claim records the connection's own id, so the replaced one can tell it's
 // been replaced and close. One Lua script per step, so two sockets can't both win.
 
-/** Longest a handover may keep two connections open before another one is allowed. */
-export const HANDOVER_MS = 60_000;
+/**
+ * Longest a handover may keep two connections open before another one is allowed.
+ * Longer than the relay lets a replaced part stay open (its 15 s check plus a 60 s
+ * overlap), so there are never three.
+ */
+export const HANDOVER_MS = 90_000;
 const LEASE_TTL_S = 60 * 60;
 
 // KEYS[1] lease; ARGV part, conn, now, HANDOVER_MS, ttl. 1 if claimed, -1 if the interview has ended.
