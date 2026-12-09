@@ -428,7 +428,8 @@ export class InterviewAgent {
           if (this.conn?.kind === "relay") this.sendJson({ type: "RelaySteer", steer: null });
           else this.sendThink(null);
         }
-        if (msg.role === "assistant" && msg.content === this.wellbeingLine && this.wellbeing === "sent") this.wellbeing = "said";
+        // The wellbeing line is being said: whatever refusals arrive from here aren't about it.
+        if (msg.role === "assistant" && (msg.content === CRISIS_LINE || msg.content === CRISIS_NEXT_SCREEN_LINE) && this.wellbeing !== "off") this.wellbeing = "said";
         if (msg.role && msg.content) {
           const line: TranscriptLine = { role: msg.role, content: msg.content };
           this.history.push({ role: msg.role, content: msg.content });
@@ -504,9 +505,11 @@ export class InterviewAgent {
         this.injecting = false;
         // Someone was talking; try the close again at the next pause.
         if (this.wellbeing === "sent") {
-          // CRISIS_LINE must be said: try again shortly, as well as at the next pause.
+          // CRISIS_LINE must be said: try again shortly, as well as at the next pause. The
+          // refusal may be for an earlier line; if CRISIS_LINE then starts playing (it's
+          // "said", or the interviewer is speaking), sayWellbeing doesn't send it again.
           this.wellbeing = "waiting";
-          this.wellbeingTimers.push(setTimeout(() => this.sayWellbeing(), 1000));
+          this.wellbeingTimers.push(setTimeout(() => this.sayWellbeing(), 1500));
         } else if (this.lastClose && !this.pendingClose) this.pendingClose = this.lastClose;
         break;
       case "FunctionCallRequest":
