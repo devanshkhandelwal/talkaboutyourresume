@@ -3,7 +3,7 @@ import { sendAlert } from "./alerts";
 import { COST_RATES } from "./config";
 import { claudeCost } from "./pricing";
 import { getInterview } from "./interviewRecord";
-import { easternDay, envNumber, limitsOn, redis, redisTx } from "./limits";
+import { easternDay, envNumber, limitsOn, redis, redisEnabled, redisTx } from "./limits";
 import type { ClaudeUsage } from "./types";
 
 // A daily spending cap for the whole app, on top of the per-person limits: once
@@ -11,7 +11,8 @@ import type { ClaudeUsage } from "./types";
 // feedback answer 503 until midnight Eastern. Spend is a running total in Redis,
 // `spend:YYYY-MM-DD`: each interview reserves an estimate when it starts, scaled to
 // its length, and settleInterview swaps that for the real voice cost once it's known
-// (the relay calls it when an interview ends; a release settles at zero). Resume
+// (the relay settles it when an interview ends, from its first Deepgram connection;
+// a release settles at zero; a direct-mode interview, local only, keeps the estimate). Resume
 // reads and feedback add what their Claude call actually cost. A Redis call that
 // times out may still have been applied; this file never guesses that it wasn't, so
 // a timed-out reservation or refund leaves the total high, never low. Server only.
@@ -85,6 +86,39 @@ export async function settleInterview(interviewId: string, actualSeconds: number
     await addSpend(actual - r.usd, r.spendKey);
     if (actual > r.usd) alertLater(r.spendKey);
     return "settled";
+  } catch (err) {
+    console.error("[budget] couldn't settle an interview", err);
+    return "off";
+  }
+}
+
+// What an interview through the voice relay really used: from its first Deepgram
+// connection (any part, the first one wins) to its end. Billed per minute while a
+// connection is open, so lobby time before it doesn't count.
+const connectedKey = (interviewId: string) => `interview:${interviewId}:connected`;
+
+/** Notes the interview's first Deepgram connection (the relay, on each part's open; only the first counts). Never throws. */
+export async function markInterviewConnected(interviewId: string, at = Date.now()): Promise<void> {
+  try {
+    if (!redisEnabled) return;
+    await redis(["SET", connectedKey(interviewId), String(at), "NX", "EX", KEEP_SECONDS]);
+  } catch (err) {
+    console.error("[budget] couldn't note the interview's start", err);
+  }
+}
+
+/**
+ * Settles an interview that has just ended (the relay's end paths): its voice time is
+ * from markInterviewConnected to `endedAt`, or 0 if it never reached Deepgram. Once per
+ * interview, whichever part or instance gets here first (settleInterview). If Redis
+ * can't say when it connected, the reservation stays. Never throws.
+ */
+export async function settleEndedInterview(interviewId: string, endedAt = Date.now()): Promise<"settled" | "already" | "not_found" | "off"> {
+  try {
+    if (!limitsOn()) return "off";
+    const connected = await redis(["GET", connectedKey(interviewId)]);
+    const seconds = connected == null ? 0 : Math.max(0, endedAt - Number(connected)) / 1000;
+    return await settleInterview(interviewId, seconds);
   } catch (err) {
     console.error("[budget] couldn't settle an interview", err);
     return "off";
