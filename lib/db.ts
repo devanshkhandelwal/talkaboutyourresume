@@ -33,10 +33,7 @@ async function db() {
         created_at timestamptz NOT NULL DEFAULT now(),
         UNIQUE (user_id, started_at)
       )`;
-    await sql!`CREATE INDEX IF NOT EXISTS interviews_user_started ON interviews (user_id, started_at DESC)`;
-    // Interviews saved before the best line stopped being kept still have its quote. Drop it.
-    await sql!`UPDATE interviews SET best_moment = best_moment - 'quote' WHERE best_moment ? 'quote'`;
-  })().catch((err) => {
+    await sql!`CREATE INDEX IF NOT EXISTS interviews_user_started ON interviews (user_id, started_at DESC)`;  })().catch((err) => {
     ready = null;
     throw err;
   });
