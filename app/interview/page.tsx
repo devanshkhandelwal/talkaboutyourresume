@@ -29,12 +29,12 @@ type Phase = "lobby" | "starting" | "live" | "ending";
 const silenceLines = new Set<string>(Object.values(SILENCE_LINES));
 
 /** Returns an interview's daily slot (app/api/session/release). keepalive: the page may be going away. */
-function releaseSlot(interviewId: string | null) {
+function releaseSlot(interviewId: string | null, ownerToken: string | null) {
   if (!interviewId) return;
   void fetch("/api/session/release", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ interviewId }),
+    body: JSON.stringify({ interviewId, ownerToken }),
     keepalive: true,
   }).catch(() => {});
 }
@@ -76,6 +76,8 @@ export default function InterviewPage() {
   const startedAt = useRef(0);
   /** From /api/session: names this interview for feedback, and for giving its slot back. */
   const interviewIdRef = useRef<string | null>(null);
+  /** From /api/session: proves this browser started the interview, on any network. */
+  const ownerTokenRef = useRef<string | null>(null);
   /** Set when the voice connection reported an error during the interview. */
   const voiceFailed = useRef(false);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -204,11 +206,12 @@ export default function InterviewPage() {
     // The connection failed before they said anything, early on: that interview didn't
     // really happen, so give its daily slot back (the server allows it for 2 minutes).
     if (voiceFailed.current && !linesRef.current.some((l) => l.role === "user") && Date.now() - startedAt.current < 2 * 60_000) {
-      releaseSlot(interviewIdRef.current);
+      releaseSlot(interviewIdRef.current, ownerTokenRef.current);
     }
     store.setSession({
       interviewerId,
       interviewId: interviewIdRef.current ?? undefined,
+      ownerToken: ownerTokenRef.current ?? undefined,
       retryTopic,
       startedAt: startedAt.current,
       endedAt: Date.now(),
@@ -276,10 +279,11 @@ export default function InterviewPage() {
       });
       const data = await res.json();
       interviewIdRef.current = res.ok && typeof data.interviewId === "string" ? data.interviewId : null;
+      ownerTokenRef.current = res.ok && typeof data.ownerToken === "string" ? data.ownerToken : null;
       // Left the page while the session was being set up: don't open the mic or a voice
       // session, and give the interview's slot back.
       if (unmounted.current) {
-        releaseSlot(interviewIdRef.current);
+        releaseSlot(interviewIdRef.current, ownerTokenRef.current);
         return;
       }
       if (!res.ok && data.code === "resume_stale") {
@@ -393,7 +397,7 @@ export default function InterviewPage() {
       // False if the page's cleanup stopped the agent while it was starting.
       if (!(await agent.start(data.voice)) || unmounted.current) {
         agent.stop();
-        releaseSlot(interviewIdRef.current);
+        releaseSlot(interviewIdRef.current, ownerTokenRef.current);
         return;
       }
       costLedger.startInterview();
@@ -416,7 +420,7 @@ export default function InterviewPage() {
       agentRef.current?.stop();
       agentRef.current = null;
       // Mic denied or the connection failed: this interview never ran, so it doesn't count.
-      releaseSlot(interviewIdRef.current);
+      releaseSlot(interviewIdRef.current, ownerTokenRef.current);
       interviewIdRef.current = null;
       if (unmounted.current) return;
       const msg =

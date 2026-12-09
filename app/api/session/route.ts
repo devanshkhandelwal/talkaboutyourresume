@@ -5,7 +5,7 @@ import { buildAgentSettings } from "@/lib/agentSettings";
 import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { screenQuestion } from "@/lib/screen";
 import { busyResponse, envInt, giveBackDaily, interviewQuotaKey, takeDailyInterview, trackEvent } from "@/lib/limits";
-import { recordInterview } from "@/lib/interviewRecord";
+import { newOwnerToken, recordInterview } from "@/lib/interviewRecord";
 import { quoteeFor, signInRefusal } from "@/lib/quota";
 import { INTERVIEW_COST_ESTIMATE_USD, capacityResponse, refundInterview, reserveInterview, spendKey } from "@/lib/budget";
 import { createVoiceSession, relayAvailable } from "@/lib/voice/sessions";
@@ -131,8 +131,10 @@ export async function POST(req: NextRequest) {
   // The browser can return the slot if the mic or connection fails at the start
   // (/api/session/release), and feedback is only written for an interview started here.
   const interviewId = crypto.randomUUID();
+  // Proves the interview is this browser's, for feedback and release, whatever network it's on next.
+  const owner = newOwnerToken();
   try {
-    await recordInterview(interviewId, { quotaKey: quota.key, who: who.key, startedAt: Date.now(), usd: estimate, spendKey: spend });
+    await recordInterview(interviewId, { quotaKey: quota.key, who: who.key, ownerHash: owner.hash, startedAt: Date.now(), usd: estimate, spendKey: spend });
   } catch (err) {
     await giveBack();
     return busyResponse("session", err);
@@ -213,6 +215,7 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     voice,
     interviewId,
+    ownerToken: owner.token,
     maxMinutes: sessionMinutes,
     interviewer: { id: interviewer.id, name: interviewer.name },
     // The practice questions the interviewer has, in order (the controller indexes them).

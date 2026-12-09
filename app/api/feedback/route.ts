@@ -3,7 +3,7 @@ import { askJson, MODELS } from "@/lib/claude";
 import { busyResponse, giveBackDaily, incrWithTtl, limitsOn, takeDailyFeedback, trackEvent } from "@/lib/limits";
 import { quoteeFor, signInRefusal } from "@/lib/quota";
 import { capacityResponse, recordClaudeSpend, underBudget } from "@/lib/budget";
-import { getInterview, isInterviewId, isReleased } from "@/lib/interviewRecord";
+import { getInterview, isInterviewId, isReleased, ownsInterview } from "@/lib/interviewRecord";
 import type { ClaudeUsage, FeedbackReport, PlanComparison, PlannedAnswer, TranscriptLine } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -158,7 +158,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Bad request." }, { status: 400 });
   }
   if (raw.length > MAX_BODY_CHARS) return tooBig();
-  let body: { transcript?: unknown; profile?: unknown; plans?: unknown; interviewId?: unknown };
+  let body: { transcript?: unknown; profile?: unknown; plans?: unknown; interviewId?: unknown; ownerToken?: unknown };
   try {
     body = JSON.parse(raw);
   } catch {
@@ -192,9 +192,9 @@ export async function POST(req: NextRequest) {
       if (!triesKey || !record) {
         return NextResponse.json({ error: "We couldn't find this interview, so we can't review it. Start a new one?" }, { status: 400 });
       }
-      // Only whoever started it (the same account, or the same network if signed out).
-      if (record.who !== who.key) {
-        return NextResponse.json({ error: "This interview was started from another account or network, so we can't review it here." }, { status: 403 });
+      // Only whoever started it: the same account, or the browser holding its owner token.
+      if (!ownsInterview(record, userId, body.ownerToken)) {
+        return NextResponse.json({ error: "This interview was started from another account or browser, so we can't review it here." }, { status: 403 });
       }
       // Its slot was given back (the mic or connection failed at the start): it didn't happen.
       if (await isReleased(body.interviewId as string)) {

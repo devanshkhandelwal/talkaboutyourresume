@@ -154,6 +154,7 @@ export default function FeedbackPage() {
       body: JSON.stringify({
         // The server only reviews interviews it started, within its size caps.
         interviewId: s.interviewId,
+        ownerToken: s.ownerToken,
         transcript: transcriptForFeedback(s.transcript),
         profile: { topics: (store.getProfile()?.topics ?? []).map((t) => ({ id: t.id, title: t.title, claim: t.claim })) },
         // Planned answers from setup, for the planned-vs-said comparison (not for 2-minute retries).

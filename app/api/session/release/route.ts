@@ -11,12 +11,12 @@ export const runtime = "nodejs";
  * only by whoever started it, and a few times a day at most (lib/interviewRecord.ts).
  */
 export async function POST(req: NextRequest) {
-  const body = (await req.json().catch(() => null)) as { interviewId?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as { interviewId?: unknown; ownerToken?: unknown } | null;
   if (!isInterviewId(body?.interviewId)) return NextResponse.json({ error: "Bad request." }, { status: 400 });
-  const { who } = await quoteeFor(req);
+  const { userId } = await quoteeFor(req);
   let result;
   try {
-    result = await releaseInterview(body.interviewId, who);
+    result = await releaseInterview(body.interviewId, userId, body.ownerToken);
   } catch (err) {
     return busyResponse("release", err);
   }

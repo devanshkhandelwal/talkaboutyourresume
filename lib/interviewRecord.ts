@@ -1,16 +1,24 @@
-import { envInt, giveBackDaily, incrWithTtl, redis, redisEnabled, type Quotee } from "./limits";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { accountQuotee, envInt, giveBackDaily, incrWithTtl, redis, redisEnabled } from "./limits";
 import { settleInterview } from "./budget";
 
 // A short server-side record of each interview /api/session starts, keyed by an id
 // the browser gets back. It lets the browser return the interview's daily slot
 // when the mic or the connection fails right at the start (/api/session/release).
 // Without Redis (local development) nothing is stored and releases are no-ops.
+//
+// Whose interview it is doesn't depend on the network (students move between
+// Wi-Fi and cell mid-interview): it's the signed-in account, or else a random
+// owner token /api/session hands the browser, of which only a hash is stored here.
+// The network is only used for quotas.
 
 type InterviewRecord = {
   /** The daily counter the interview was taken from. */
   quotaKey: string;
-  /** Whose interview it is (a Quotee key). */
+  /** Whose quota it was taken from (a Quotee key): `u:<userId>` when signed in. */
   who: string;
+  /** SHA-256 of the owner token the browser got from /api/session. */
+  ownerHash: string;
   startedAt: number;
   /** The budget reserved for it. */
   usd: number;
@@ -27,6 +35,21 @@ const RELEASES_PER_DAY = envInt("DAILY_RELEASES_PER_USER", 3);
 
 const recordKey = (id: string) => `interview:${id}`;
 export const isInterviewId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f-]{36}$/.test(id);
+
+const hashToken = (token: string) => createHash("sha256").update(token).digest();
+
+/** A new owner token for the browser, and the hash to store in the record. */
+export function newOwnerToken(): { token: string; hash: string } {
+  const token = randomBytes(32).toString("base64url");
+  return { token, hash: hashToken(token).toString("hex") };
+}
+
+/** True for the signed-in account that started it, or anyone holding its owner token. */
+export function ownsInterview(r: InterviewRecord, userId: string | null, token: unknown): boolean {
+  if (userId && r.who === accountQuotee(userId).key) return true;
+  if (typeof token !== "string" || token.length > 100 || !/^[0-9a-f]{64}$/.test(r.ownerHash ?? "")) return false;
+  return timingSafeEqual(hashToken(token), Buffer.from(r.ownerHash, "hex"));
+}
 
 export async function recordInterview(id: string, r: InterviewRecord): Promise<void> {
   if (!redisEnabled) return;
@@ -48,12 +71,12 @@ export async function isReleased(id: string): Promise<boolean> {
 export type ReleaseResult = "released" | "not_found" | "not_yours" | "too_late" | "already" | "too_many";
 
 /** Gives an interview's daily slot and budget back, once, within RELEASE_WINDOW_MS of its start. */
-export async function releaseInterview(id: string, who: Quotee, now = Date.now()): Promise<ReleaseResult> {
+export async function releaseInterview(id: string, userId: string | null, ownerToken: unknown, now = Date.now()): Promise<ReleaseResult> {
   // Without Redis nothing was counted, so there's nothing to give back.
   if (!redisEnabled) return "released";
   const r = await getInterview(id);
   if (!r) return "not_found";
-  if (r.who !== who.key) return "not_yours";
+  if (!ownsInterview(r, userId, ownerToken)) return "not_yours";
   if (now - r.startedAt > RELEASE_WINDOW_MS) return "too_late";
   const first = await redis(["SET", `${recordKey(id)}:released`, "1", "NX", "EX", RECORD_SECONDS]);
   if (first !== "OK") return "already";
