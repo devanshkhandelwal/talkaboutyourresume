@@ -14,6 +14,8 @@ type InterviewRecord = {
   startedAt: number;
   /** The budget reserved for it. */
   usd: number;
+  /** The day's spend total it was reserved on (lib/budget.ts). */
+  spendKey: string;
 };
 
 /** Long enough to cover the interview and the feedback report after it. */
@@ -51,6 +53,6 @@ export async function releaseInterview(id: string, who: Quotee, now = Date.now()
   if (first !== "OK") return "already";
   if ((await incrWithTtl(`releases:${r.quotaKey}`, RECORD_SECONDS)) > RELEASES_PER_DAY) return "too_many";
   await giveBackDaily(r.quotaKey);
-  await refundInterview(r.usd);
+  await refundInterview(r.usd, r.spendKey);
   return "released";
 }

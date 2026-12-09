@@ -7,7 +7,7 @@ import { screenQuestion } from "@/lib/screen";
 import { busyResponse, envInt, giveBackDaily, takeDailyInterview, trackEvent } from "@/lib/limits";
 import { recordInterview } from "@/lib/interviewRecord";
 import { quoteeFor, signInRefusal } from "@/lib/quota";
-import { INTERVIEW_COST_ESTIMATE_USD, capacityResponse, refundInterview, reserveInterview } from "@/lib/budget";
+import { INTERVIEW_COST_ESTIMATE_USD, capacityResponse, refundInterview, reserveInterview, spendKey } from "@/lib/budget";
 import { createVoiceSession, relayAvailable } from "@/lib/voice/sessions";
 import { directTokenTtl, grantDeepgramToken } from "@/lib/voice/token";
 import type { ResumeProfile } from "@/lib/types";
@@ -93,18 +93,20 @@ export async function POST(req: NextRequest) {
   // The day's budget first (a refusal there costs nobody a slot), then the person's
   // limit. Both fail closed: a Redis error or timeout is "busy", not "no limit".
   const estimate = (INTERVIEW_COST_ESTIMATE_USD * sessionMinutes) / minutes;
+  // Kept with the interview, so a refund or settlement after midnight hits the day it was reserved on.
+  const spend = spendKey();
   let quota: { allowed: boolean; key: string };
   let reserved = false;
   try {
-    if (!(await reserveInterview(estimate))) return capacityResponse();
+    if (!(await reserveInterview(estimate, spend))) return capacityResponse();
     reserved = true;
     quota = await takeDailyInterview(who);
   } catch (err) {
-    if (reserved) await refundInterview(estimate);
+    if (reserved) await refundInterview(estimate, spend);
     return busyResponse("session", err);
   }
   if (!quota.allowed) {
-    await refundInterview(estimate);
+    await refundInterview(estimate, spend);
     return NextResponse.json(
       { error: "You've hit today's limit for free practice interviews. Come back tomorrow!" },
       { status: 429 },
@@ -112,7 +114,7 @@ export async function POST(req: NextRequest) {
   }
   // The interview couldn't be set up: it shouldn't count against anyone.
   const giveBack = async () => {
-    await refundInterview(estimate);
+    await refundInterview(estimate, spend);
     await giveBackDaily(quota.key).catch((err) => console.error("[session] couldn't give the slot back", err));
   };
 
@@ -120,7 +122,7 @@ export async function POST(req: NextRequest) {
   // (/api/session/release), and feedback is only written for an interview started here.
   const interviewId = crypto.randomUUID();
   try {
-    await recordInterview(interviewId, { quotaKey: quota.key, who: who.key, startedAt: Date.now(), usd: estimate });
+    await recordInterview(interviewId, { quotaKey: quota.key, who: who.key, startedAt: Date.now(), usd: estimate, spendKey: spend });
   } catch (err) {
     await giveBack();
     return busyResponse("session", err);
