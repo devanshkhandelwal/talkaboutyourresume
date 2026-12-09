@@ -136,14 +136,20 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 | `DEEPGRAM_API_KEY` | Yes | The voice interview (needs Member access in Deepgram) |
 | `PROFILE_SIGNING_SECRET` | On Vercel (production and preview) | Signs the resume profile so `/api/session` and the voice relay only accept ones `/api/resume` made. Any long random string (`openssl rand -hex 32`); unset locally (`next dev` or `next start`), profiles aren't checked |
 | `ANTHROPIC_RESUME_MODEL`, `ANTHROPIC_FEEDBACK_MODEL`, `DEEPGRAM_THINK_MODEL` | No | Model overrides; defaults in `.env.example` |
-| `MAX_INTERVIEW_MINUTES`, `DAILY_INTERVIEWS_PER_IP` | No | Session length (15) and per-IP daily limit (3) |
+| `MAX_INTERVIEW_MINUTES`, `DAILY_*_PER_USER`, `DAILY_*_PER_IP` | No | Session length (15) and daily limits per account and per network; defaults in `.env.example` |
+| `IP_HASH_SECRET` | Production | Key for the hashed IPs stored in Redis |
+| `REQUIRE_SIGNIN`, `ALLOWED_EMAIL_DOMAINS` | No | Interviews and feedback only for accounts (at these email domains) |
+| `DAILY_BUDGET_USD`, `INTERVIEW_COST_ESTIMATE_USD` | No | Daily spending cap for the whole app (75) and the estimate each interview reserves (1.25) |
+| `ALERT_WEBHOOK_URL` | No | Slack/Discord webhook for budget and voice usage alerts |
+| `CRON_SECRET` | Production | Lets Vercel's scheduler run the voice usage watch every 10 minutes |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | No | Google sign-in and profiles (added by the Clerk integration) |
 | `CLERK_WEBHOOK_SIGNING_SECRET` | No | Deletes saved interviews when an account is deleted |
 | `DATABASE_URL` | No | Saved interviews (added by the Neon integration) |
-| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | On Vercel | Limits, usage counts, waitlist, and the voice relay. Vercel deployments (Production and Preview) only run interviews through the relay, which needs Redis; without it they answer 503. Locally it's optional. The Vercel integration's `*_KV_REST_API_URL` / `_TOKEN` names also work |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | On Vercel | Limits, budget, usage counts, waitlist, and the voice relay. Vercel deployments (Production and Preview) only run interviews through the relay, which needs Redis; without it they refuse interviews, resume reads and feedback (503). Locally it's optional. The Vercel integration's `*_KV_REST_API_URL` / `_TOKEN` names also work |
 | `VOICE_RELAY` | No | Locally: `1` sends every interview through the voice relay (needs Redis and `vercel dev`), `0` never. Ignored on Vercel, which always uses the relay |
 | `ALLOW_DIRECT_VOICE` | No | Emergency only: `1` lets Vercel deployments hand the browser a Deepgram token instead of using the relay |
-| `STATS_KEY` | No | Password for the private `/stats?key=…` page |
+| `ADMIN_USER_IDS` | No | Clerk user ids allowed to open `/stats` |
+| `STATS_KEY` | No | Password for `/stats?key=…`, only when `ADMIN_USER_IDS` isn't set |
 | `DEEPGRAM_PROJECT_ID`, `DEEPGRAM_BILLING_API_KEY` | No | The "N free interviews left" badge |
 
 ## Deploy on Vercel
@@ -152,7 +158,7 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 2. Add `ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY` and `PROFILE_SIGNING_SECRET`.
 3. From the Vercel Marketplace, connect **Upstash for Redis**, **Neon** and **Clerk** to the project. Each adds its own environment variables. Or from the CLI: `vercel integration add neon` and `vercel integration add clerk`. Make sure the Upstash variables are set for both Production and Preview: interviews on either need them.
 4. In Clerk: turn on Google, and add a webhook to `https://<your domain>/api/clerk-webhook` for `user.created` and `user.deleted`; put its signing secret in `CLERK_WEBHOOK_SIGNING_SECRET`.
-5. Set `STATS_KEY` and turn on Web Analytics in the project's Analytics tab.
+5. Set `ADMIN_USER_IDS` (or `STATS_KEY`), `IP_HASH_SECRET`, `CRON_SECRET` and `ALERT_WEBHOOK_URL`, and turn on Web Analytics in the project's Analytics tab.
 6. Before sharing publicly, set spending limits in the Deepgram and Anthropic consoles.
 
 Every push to `main` deploys to production; every pull request gets a preview URL. The database table is created on first use; there's no migration step.

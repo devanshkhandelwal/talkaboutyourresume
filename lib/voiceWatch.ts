@@ -13,6 +13,8 @@ export type FlaggedSession = { created: string; usd: number; minutes: number; mo
 export type VoiceWatch = {
   since: string;
   sessions: number;
+  /** When each session started, for the scheduled check's spike alert. */
+  startedAt: string[];
   usd: number;
   flagged: FlaggedSession[];
   balanceUsd: number | null;
@@ -38,7 +40,7 @@ export async function checkVoiceUsage(hours = 48): Promise<VoiceWatch> {
   const key = process.env.DEEPGRAM_BILLING_API_KEY || process.env.DEEPGRAM_API_KEY;
   const sinceDate = new Date(Date.now() - hours * 3600_000);
   const since = sinceDate.toISOString().slice(0, 19);
-  const empty: VoiceWatch = { since, sessions: 0, usd: 0, flagged: [], balanceUsd: null };
+  const empty: VoiceWatch = { since, sessions: 0, startedAt: [], usd: 0, flagged: [], balanceUsd: null };
   if (!project || !key) return { ...empty, error: "DEEPGRAM_PROJECT_ID or a Deepgram key isn't set." };
 
   const headers = { Authorization: `Token ${key}` };
@@ -81,7 +83,7 @@ export async function checkVoiceUsage(hours = 48): Promise<VoiceWatch> {
       const list = ((await b.json()) as { balances?: { amount: number; units: string }[] }).balances ?? [];
       balanceUsd = list.filter((x) => x.units === "usd").reduce((n, x) => n + x.amount, 0);
     }
-    return { since, sessions: requests.length, usd: Math.round(usd * 100) / 100, flagged, balanceUsd: balanceUsd === null ? null : Math.round(balanceUsd * 100) / 100 };
+    return { since, sessions: requests.length, startedAt: requests.map((r) => r.created), usd: Math.round(usd * 100) / 100, flagged, balanceUsd: balanceUsd === null ? null : Math.round(balanceUsd * 100) / 100 };
   } catch (err) {
     return { ...empty, error: err instanceof Error ? err.message : String(err) };
   }
