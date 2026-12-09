@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { accountQuotee, envInt, giveBackDaily, incrWithTtl, redis, redisEnabled } from "./limits";
 import { settleInterview } from "./budget";
+import { endVoiceSession } from "./voice/sessions";
 
 // A short server-side record of each interview /api/session starts, keyed by an id
 // the browser gets back. It lets the browser return the interview's daily slot
@@ -80,9 +81,10 @@ export async function releaseInterview(id: string, userId: string | null, ownerT
   if (now - r.startedAt > RELEASE_WINDOW_MS) return "too_late";
   const first = await redis(["SET", `${recordKey(id)}:released`, "1", "NX", "EX", RECORD_SECONDS]);
   if (first !== "OK") return "already";
-  // A released interview is over: the relay refuses it once its session (lib/voice/sessions.ts,
-  // which uses the interview id) is gone. A direct-mode token can't be revoked; the cap below bounds that.
-  await redis(["DEL", `voice:${id}`]);
+  // A released interview is over: the relay session (same id) is marked ended, so no part
+  // can claim it and open ones close at their next check, and its Settings, conversation
+  // and prompt additions are deleted. A direct-mode token can't be revoked; the cap below bounds that.
+  await endVoiceSession(id);
   if ((await incrWithTtl(`releases:${r.quotaKey}`, RECORD_SECONDS)) > RELEASES_PER_DAY) return "too_many";
   await giveBackDaily(r.quotaKey);
   // Nothing was spent: settle the reservation at zero (a no-op if it was already settled).
