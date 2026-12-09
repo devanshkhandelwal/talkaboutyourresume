@@ -10,7 +10,7 @@ import { costLedger } from "@/lib/cost";
 import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
 import { DEFAULT_POLICY, InterviewController, topicsOf } from "@/lib/interviewControl";
-import { isCrisis } from "@/lib/crisis";
+import { isCrisis, isCrisisReply } from "@/lib/crisis";
 import { CLOSING_LINE, GOODBYE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
 import { store } from "@/lib/store";
@@ -282,8 +282,10 @@ export default function InterviewPage() {
         onLine: (line) => {
           linesRef.current = [...linesRef.current, line];
           setLines(linesRef.current);
-          // Checked in code on every line, not left to the model (see lib/crisis.ts).
-          if (line.role === "user" && isCrisis(line.content)) agentRef.current?.wellbeingExit();
+          // Checked in code on every line, not left to the model (see lib/crisis.ts). The
+          // interviewer's own crisis reply counts too, before its end_interview arrives (or
+          // is cancelled): its "take care" isn't a goodbye, and no move-on line follows it.
+          if (line.role === "user" ? isCrisis(line.content) : isCrisisReply(line.content)) agentRef.current?.wellbeingExit();
           if (wellbeing.current) return;
           // A silence nudge isn't a reply: keep it out of the controller and the close.
           if (line.role === "assistant" && silenceLines.has(line.content)) return;

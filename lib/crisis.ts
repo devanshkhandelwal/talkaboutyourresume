@@ -82,3 +82,13 @@ export function isCrisis(text: string): boolean {
  */
 export const CRISIS_LINE =
   "I'm going to stop the interview here, because something you said matters more than any practice. I'm an AI practice tool, and you deserve support from a real person. In the US, you can call or text nine-eight-eight, any time, day or night. Outside the US, call your local emergency number, or find a helpline near you at find a helpline dot com. If you're in danger right now, please call emergency services. You'll see all of this on the next screen too.";
+
+/**
+ * True when an interviewer reply hands out crisis resources (the prompt's safety
+ * rule: "call or text 988"). The interview is over then even if its end_interview
+ * call is cancelled or never comes, and its "take care" isn't a goodbye. Needs 988
+ * next to "call", "text" or a crisis line, so "988 signups" doesn't count.
+ */
+export function isCrisisReply(text: string): boolean {
+  return /\b(call|text|dial)( or (call|text))? (988|nine-eight-eight)\b|\b(988|nine-eight-eight),? (the )?(suicide|crisis|lifeline)|\bcrisis (text )?line\b|\bcrisis lifeline\b|\bsuicide (and|&) crisis\b/i.test(text);
+}
