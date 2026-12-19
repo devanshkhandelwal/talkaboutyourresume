@@ -85,6 +85,9 @@ export function cleanInterview(input: unknown): NewInterview | null {
   };
 }
 
+/** The most interviews kept per user; saving one more drops the oldest. */
+export const MAX_SAVED_INTERVIEWS = 500;
+
 /** Saves one interview. Saving the same interview twice is a no-op. Returns true if it was new. */
 export async function saveInterview(userId: string, i: NewInterview): Promise<boolean> {
   const q = await db();
@@ -95,7 +98,11 @@ export async function saveInterview(userId: string, i: NewInterview): Promise<bo
             ${i.bestMoment ? JSON.stringify(i.bestMoment) : null}, ${JSON.stringify(i.answers)})
     ON CONFLICT (user_id, started_at) DO NOTHING
     RETURNING id`;
-  return rows.length > 0;
+  if (rows.length === 0) return false;
+  await q`
+    DELETE FROM interviews WHERE user_id = ${userId} AND id IN (
+      SELECT id FROM interviews WHERE user_id = ${userId} ORDER BY started_at DESC OFFSET ${MAX_SAVED_INTERVIEWS})`;
+  return true;
 }
 
 /** A user's interviews, newest first. */

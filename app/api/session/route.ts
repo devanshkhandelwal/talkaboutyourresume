@@ -4,7 +4,10 @@ import { buildInterviewerPrompt, isInterviewMode, newNonce } from "@/lib/prompts
 import { buildAgentSettings } from "@/lib/agentSettings";
 import { cleanProfile, verifyProfile } from "@/lib/profile";
 import { screenQuestion } from "@/lib/screen";
-import { clientIp, takeDailyInterview, trackEvent } from "@/lib/limits";
+import { busyResponse, envInt, giveBackDaily, interviewQuotaKey, takeDailyInterview, trackEvent } from "@/lib/limits";
+import { newOwnerToken, recordInterview } from "@/lib/interviewRecord";
+import { quoteeFor, signInRefusal } from "@/lib/quota";
+import { INTERVIEW_COST_ESTIMATE_USD, capacityResponse, refundInterview, reserveInterview, spendKey } from "@/lib/budget";
 import { createVoiceSession, relayAvailable } from "@/lib/voice/sessions";
 import { directTokenTtl, grantDeepgramToken } from "@/lib/voice/token";
 import type { ResumeProfile } from "@/lib/types";
@@ -55,6 +58,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Interviews are unavailable right now. Please try again later." }, { status: 503 });
   }
 
+  const { who, userId } = await quoteeFor(req);
+  const refusal = await signInRefusal(userId, "start an interview");
+  if (refusal) return refusal;
+
   let body: { profile?: unknown; profileSignature?: unknown; interviewerId?: string; questions?: unknown; retryTopic?: string; mode?: unknown; noResume?: unknown; relay?: unknown };
   try {
     body = await req.json();
@@ -77,19 +84,61 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unknown interviewer." }, { status: 400 });
   }
 
-  const allowed = await takeDailyInterview(clientIp(req)).catch(() => true);
-  if (!allowed) {
-    return NextResponse.json(
-      { error: "You've hit today's limit for free practice interviews. Come back tomorrow!" },
-      { status: 429 },
-    );
-  }
-
-  const minutes = Number(process.env.MAX_INTERVIEW_MINUTES || 15);
+  const minutes = envInt("MAX_INTERVIEW_MINUTES", 15, 1);
   // The answer to retry comes back from the browser: untrusted text, so no tags, and the
   // prompt treats it as data (lib/prompts.ts).
   const retryTopic = typeof body.retryTopic === "string" ? body.retryTopic.replace(/</g, " less than ").replace(/>/g, " greater than ").replace(/\s+/g, " ").trim().slice(0, 300) || undefined : undefined;
   const sessionMinutes = retryTopic ? Math.min(4, minutes) : minutes;
+
+  // The day's budget first (a refusal there costs nobody a slot), then the person's
+  // limit. Both fail closed: a Redis error or timeout is "busy", not "no limit".
+  // The estimate is for a full-length interview; a shorter session (a retry) reserves its share.
+  const estimate = (INTERVIEW_COST_ESTIMATE_USD * sessionMinutes) / minutes;
+  // Kept with the interview, so a refund or settlement after midnight hits the day it was reserved on.
+  const spend = spendKey();
+  const quotaKey = interviewQuotaKey(who, Boolean(retryTopic));
+  // A call that times out may still have been applied. What happens then:
+  // - the budget reservation is kept, not refunded: at worst the day's total runs one
+  //   estimate high, which errs on the safe side for a spending cap;
+  // - the person's slot is given back: at worst they get one extra interview, rather
+  //   than losing one to a Redis hiccup.
+  let quota: { allowed: boolean; key: string };
+  let reserved = false;
+  let takingSlot = false;
+  try {
+    if (!(await reserveInterview(estimate, spend))) return capacityResponse();
+    reserved = true;
+    takingSlot = true;
+    quota = await takeDailyInterview(who, Boolean(retryTopic), quotaKey);
+  } catch (err) {
+    if (reserved) await refundInterview(estimate, spend);
+    if (takingSlot) await giveBackDaily(quotaKey).catch(() => {});
+    return busyResponse("session", err);
+  }
+  if (!quota.allowed) {
+    await refundInterview(estimate, spend);
+    return NextResponse.json(
+      { error: retryTopic ? "You've hit today's limit for retries. Come back tomorrow!" : "You've hit today's limit for free practice interviews. Come back tomorrow!" },
+      { status: 429 },
+    );
+  }
+  // The interview couldn't be set up: it shouldn't count against anyone.
+  const giveBack = async () => {
+    await refundInterview(estimate, spend);
+    await giveBackDaily(quota.key).catch((err) => console.error("[session] couldn't give the slot back", err));
+  };
+
+  // The browser can return the slot if the mic or connection fails at the start
+  // (/api/session/release), and feedback is only written for an interview started here.
+  const interviewId = crypto.randomUUID();
+  // Proves the interview is this browser's, for feedback and release, whatever network it's on next.
+  const owner = newOwnerToken();
+  try {
+    await recordInterview(interviewId, { quotaKey: quota.key, who: who.key, ownerHash: owner.hash, startedAt: Date.now(), usd: estimate, spendKey: spend });
+  } catch (err) {
+    await giveBack();
+    return busyResponse("session", err);
+  }
 
   const interviewer = getInterviewer(body.interviewerId);
   // Questions the candidate wants to practice: at most 5, each screened (lib/screen.ts).
@@ -130,12 +179,14 @@ export async function POST(req: NextRequest) {
 
   let voice: { kind: "relay"; sessionId: string } | { kind: "direct"; token: string; settings: typeof settings; nonce: string };
   if (relayMode(body.relay === true)) {
-    const sessionId = crypto.randomUUID();
+    // The interview's own id, so a release can end the relay session (voice:{id}) too.
+    const sessionId = interviewId;
     try {
       // The relay words its notes to the interviewer from these, not from the browser.
       await createVoiceSession(sessionId, { settings, startedAt: Date.now(), maxMs: sessionMinutes * 60_000, profile, questions: mode === "resume" ? [] : questions, mode, nonce });
     } catch (err) {
       console.error("[session] couldn't create the voice session", err);
+      await giveBack();
       return NextResponse.json({ error: "Couldn't start the voice session. Please try again." }, { status: 502 });
     }
     voice = { kind: "relay", sessionId };
@@ -145,6 +196,7 @@ export async function POST(req: NextRequest) {
       access_token = await grantDeepgramToken(key, directTokenTtl(sessionMinutes));
     } catch (err) {
       console.error("[session] deepgram grant failed", err);
+      await giveBack();
       return NextResponse.json({ error: "Couldn't start the voice session. Please try again." }, { status: 502 });
     }
 
@@ -162,6 +214,8 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     voice,
+    interviewId,
+    ownerToken: owner.token,
     maxMinutes: sessionMinutes,
     interviewer: { id: interviewer.id, name: interviewer.name },
     // The practice questions the interviewer has, in order (the controller indexes them).

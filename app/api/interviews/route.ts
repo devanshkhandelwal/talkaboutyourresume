@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { cleanInterview, dbEnabled, deleteInterviews, saveInterview } from "@/lib/db";
-import { trackEvent } from "@/lib/limits";
+import { accountQuotee, trackEvent, underDailyCap } from "@/lib/limits";
 import { authEnabled } from "@/lib/authConfig";
 
 // Saved interviews for the signed-in user. Saving needs an account; nothing
-// here is reachable without one.
+// here is reachable without one. Each user keeps their latest 500 (lib/db.ts).
+
+const SAVES_PER_DAY = 100;
 
 export async function POST(req: NextRequest) {
   if (!authEnabled) return NextResponse.json({ error: "Accounts aren't set up." }, { status: 503 });
@@ -14,6 +16,10 @@ export async function POST(req: NextRequest) {
   if (!dbEnabled) return NextResponse.json({ error: "Saving isn't set up yet." }, { status: 503 });
   const interview = cleanInterview(await req.json().catch(() => null));
   if (!interview) return NextResponse.json({ error: "Nothing to save." }, { status: 400 });
+  // Far more than anyone practices in a day; a loop can't fill the database.
+  if (!(await underDailyCap("saves", accountQuotee(userId), SAVES_PER_DAY))) {
+    return NextResponse.json({ error: "That's a lot of saving for one day. Try again tomorrow." }, { status: 429 });
+  }
   try {
     const created = await saveInterview(userId, interview);
     if (created) after(() => trackEvent("interview_saved"));

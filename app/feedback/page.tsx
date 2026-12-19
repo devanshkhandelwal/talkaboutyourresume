@@ -23,7 +23,7 @@ import { StatsForNerds } from "@/components/StatsForNerds";
 import { computeNerdStats } from "@/lib/nerdStats";
 import { analyzeFillers } from "@/lib/fillers";
 import { costBreakdown, costLedger, type CostLedger } from "@/lib/cost";
-import type { ClaudeUsage, FeedbackReport, InterviewSession, ResumeTopic } from "@/lib/types";
+import type { ClaudeUsage, FeedbackReport, InterviewSession, ResumeTopic, TranscriptLine } from "@/lib/types";
 
 // Verdict chips: green, yellow, red, matching the resume heatmap.
 const CHIP = { strong: "chip-good", needs_detail: "chip-detail", vague: "chip-vague" } as const;
@@ -76,6 +76,19 @@ function RetryIcon() {
   );
 }
 
+/** What /api/feedback reads: the last lines that fit its 40,000-character cap, text only. */
+function transcriptForFeedback(lines: TranscriptLine[]): TranscriptLine[] {
+  const out: TranscriptLine[] = [];
+  let chars = 0;
+  for (const l of lines.slice(-200).reverse()) {
+    const content = l.content.slice(0, 2000);
+    if (chars + content.length > 40_000) break;
+    chars += content.length;
+    out.push({ role: l.role, content });
+  }
+  return out.reverse();
+}
+
 function duration(s: InterviewSession) {
   const sec = Math.max(0, Math.round(((s.endedAt ?? Date.now()) - s.startedAt) / 1000));
   return `${Math.floor(sec / 60)} min ${sec % 60} sec`;
@@ -103,6 +116,8 @@ export default function FeedbackPage() {
   const [practiced, setPracticed] = useState<string[]>([]);
   const [cost, setCost] = useState<CostLedger | null>(null);
   const [resume, setResume] = useState<{ text: string; topics: ResumeTopic[] } | null>(null);
+  /** The report request failed (as opposed to the waitlist form), so offer to try again. */
+  const [feedbackFailed, setFeedbackFailed] = useState(false);
 
   useEffect(() => {
     const s = store.getSession();
@@ -126,12 +141,22 @@ export default function FeedbackPage() {
     }
     const userTurns = s?.transcript.filter((l) => l.role === "user").length ?? 0;
     if (!s || userTurns < 2 || conduct) return;
+    requestFeedback(s);
+  }, []);
+
+  /** Asks for the report. A failure shows the error with a "Try again" button (failed tries aren't counted). */
+  function requestFeedback(s: InterviewSession) {
+    setError(null);
+    setFeedbackFailed(false);
     fetch("/api/feedback", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        transcript: s.transcript,
-        profile: store.getProfile(),
+        // The server only reviews interviews it started, within its size caps.
+        interviewId: s.interviewId,
+        ownerToken: s.ownerToken,
+        transcript: transcriptForFeedback(s.transcript),
+        profile: { topics: (store.getProfile()?.topics ?? []).map((t) => ({ id: t.id, title: t.title, claim: t.claim })) },
         // Planned answers from setup, for the planned-vs-said comparison (not for 2-minute retries).
         plans:
           s.retryTopic || store.getSetup()?.mode === "resume"
@@ -140,7 +165,7 @@ export default function FeedbackPage() {
       }),
     })
       .then(async (res) => {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Couldn't generate feedback.");
         const { usage, ...report } = data as FeedbackReport & { usage?: ClaudeUsage };
         costLedger.addClaude("feedback", usage);
@@ -148,8 +173,11 @@ export default function FeedbackPage() {
         store.setReport(report);
         setReport(report);
       })
-      .catch((e) => setError(e instanceof Error ? e.message : "Couldn't generate feedback."));
-  }, []);
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : "Couldn't generate feedback.");
+        setFeedbackFailed(true);
+      });
+  }
 
   async function saveEmail(e: React.FormEvent) {
     e.preventDefault();
@@ -313,6 +341,11 @@ export default function FeedbackPage() {
           <p className="error" role="alert" style={{ marginTop: 24 }}>
             {error}
           </p>
+        )}
+        {feedbackFailed && !report && session && (
+          <button type="button" className="btn btn-dark btn-sm" style={{ marginTop: 12 }} onClick={() => requestFeedback(session)}>
+            Try again
+          </button>
         )}
 
         {report && !noReport && (

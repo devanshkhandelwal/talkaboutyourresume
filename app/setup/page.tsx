@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { SignInButton } from "@clerk/nextjs";
 import { SiteHeader } from "@/components/Chrome";
 import { AddToCalendar } from "@/components/AddToCalendar";
 import { SlotPicker } from "@/components/SlotPicker";
@@ -11,6 +12,7 @@ import { IDLE, checkResumeFile, pendingResume } from "@/lib/pendingResume";
 import { defaultSlotTime, formatMinute } from "@/lib/calendar";
 import type { InterviewMode } from "@/lib/prompts";
 import { BETA, FREE_MINUTES } from "@/lib/config";
+import { authEnabled } from "@/lib/authConfig";
 import { store } from "@/lib/store";
 import type { ResumeProfile } from "@/lib/types";
 import { Progress, type StepInfo } from "./Progress";
@@ -177,8 +179,18 @@ export default function SetupPage() {
                   <Summary mode={mode} who={who} questions={questions} plans={plans} onGoto={goto} resumeFailed={failed} onReplace={onReplace} />
                   {failed && (
                     <p className="su-reassure" role="alert">
-                      <b>We couldn&apos;t read your resume.</b> {fileError ?? (pending.status === "error" ? pending.message : "")} Try another file, or start now with general questions only.
+                      <b>We couldn&apos;t read your resume.</b> {fileError ?? (pending.status === "error" ? pending.message : "")}{" "}
+                      {!fileError && pending.status === "error" && pending.signIn
+                        ? "Or start now with general questions only."
+                        : "Try another file, or start now with general questions only."}
                     </p>
+                  )}
+                  {failed && !fileError && pending.status === "error" && pending.signIn && authEnabled && (
+                    <SignInButton mode="modal">
+                      <button type="button" className="btn btn-dark btn-sm" style={{ marginBottom: 12 }}>
+                        Sign in
+                      </button>
+                    </SignInButton>
                   )}
                   {scheduling ? (
                     <Scheduler

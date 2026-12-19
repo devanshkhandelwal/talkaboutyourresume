@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "voice-watch": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/cron/voice-watch",
+      "requestMethod": "GET"
+    }
+  }
+}

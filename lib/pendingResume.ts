@@ -9,7 +9,7 @@ import type { ClaudeUsage, ResumeProfile } from "./types";
 export type PendingState =
   | { status: "idle" }
   | { status: "reading"; fileName: string }
-  | { status: "error"; fileName: string; message: string };
+  | { status: "error"; fileName: string; message: string; signIn?: boolean };
 
 export const IDLE: PendingState = { status: "idle" };
 let state: PendingState = IDLE;
@@ -48,18 +48,24 @@ export const pendingResume = {
       },
       (err: unknown) => {
         if (mine !== generation) return;
-        set({ status: "error", fileName: file.name, message: err instanceof Error ? err.message : "Upload failed. Please try again." });
+        set({
+          status: "error",
+          fileName: file.name,
+          message: err instanceof Error ? err.message : "Upload failed. Please try again.",
+          signIn: (err as { signIn?: unknown } | null)?.signIn === true,
+        });
       },
     );
   },
 };
 
-const MAX_BYTES = 5 * 1024 * 1024;
+// The server's cap (lib/resumeText.ts), checked here first so a big file isn't sent at all.
+const MAX_BYTES = 4 * 1024 * 1024;
 
 /** Checks we can do before uploading, so obvious problems show up right away. */
 export function checkResumeFile(file: File): string | null {
   const name = file.name.toLowerCase();
   if (!name.endsWith(".pdf") && !name.endsWith(".docx")) return "Please upload a PDF or DOCX file.";
-  if (file.size > MAX_BYTES) return "That file is over 5 MB.";
+  if (file.size > MAX_BYTES) return "That file is over 4 MB.";
   return null;
 }
