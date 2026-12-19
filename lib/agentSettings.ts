@@ -49,6 +49,9 @@ export function buildAgentSettings(o: { interviewer: Interviewer; prompt: string
   return {
     type: "Settings",
     tags: ["talkaboutyourresume", o.interviewer.id],
+    // Keep candidates' audio and transcripts out of Deepgram's Model Improvement
+    // Program (on by default).
+    mip_opt_out: true,
     audio: {
       input: { encoding: "linear16", sample_rate: 16000 },
       output: { encoding: "linear16", sample_rate: 24000, container: "none" },

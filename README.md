@@ -139,7 +139,9 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | No | Google sign-in and profiles (added by the Clerk integration) |
 | `CLERK_WEBHOOK_SIGNING_SECRET` | No | Deletes saved interviews when an account is deleted |
 | `DATABASE_URL` | No | Saved interviews (added by the Neon integration) |
-| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | No | Limits, usage counts, waitlist. The Vercel integration's `*_KV_REST_API_URL` / `_TOKEN` names also work |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | On Vercel | Limits, usage counts, waitlist, and the voice relay. Vercel deployments (Production and Preview) only run interviews through the relay, which needs Redis; without it they answer 503. Locally it's optional. The Vercel integration's `*_KV_REST_API_URL` / `_TOKEN` names also work |
+| `VOICE_RELAY` | No | Locally: `1` sends every interview through the voice relay (needs Redis and `vercel dev`), `0` never. Ignored on Vercel, which always uses the relay |
+| `ALLOW_DIRECT_VOICE` | No | Emergency only: `1` lets Vercel deployments hand the browser a Deepgram token instead of using the relay |
 | `STATS_KEY` | No | Password for the private `/stats?key=…` page |
 | `DEEPGRAM_PROJECT_ID`, `DEEPGRAM_BILLING_API_KEY` | No | The "N free interviews left" badge |
 
@@ -147,7 +149,7 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 
 1. Import the repo in Vercel. The framework is detected automatically.
 2. Add `ANTHROPIC_API_KEY` and `DEEPGRAM_API_KEY`.
-3. From the Vercel Marketplace, connect **Upstash for Redis**, **Neon** and **Clerk** to the project. Each adds its own environment variables. Or from the CLI: `vercel integration add neon` and `vercel integration add clerk`.
+3. From the Vercel Marketplace, connect **Upstash for Redis**, **Neon** and **Clerk** to the project. Each adds its own environment variables. Or from the CLI: `vercel integration add neon` and `vercel integration add clerk`. Make sure the Upstash variables are set for both Production and Preview: interviews on either need them.
 4. In Clerk: turn on Google, and add a webhook to `https://<your domain>/api/clerk-webhook` for `user.created` and `user.deleted`; put its signing secret in `CLERK_WEBHOOK_SIGNING_SECRET`.
 5. Set `STATS_KEY` and turn on Web Analytics in the project's Analytics tab.
 6. Before sharing publicly, set spending limits in the Deepgram and Anthropic consoles.

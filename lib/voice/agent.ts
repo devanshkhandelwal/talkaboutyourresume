@@ -67,6 +67,8 @@ export class InterviewAgent {
   private part = 0;
   private next: WebSocket | null = null;
   private nextReady = false;
+  /** When the next connection opened: its time limit on the relay runs from then. */
+  private nextOpenedAt = 0;
   private nextSilence: ReturnType<typeof setInterval> | null = null;
   private rolloverTimers: ReturnType<typeof setTimeout>[] = [];
   private history: { role: "user" | "assistant"; content: string }[] = [];
@@ -201,6 +203,7 @@ export class InterviewAgent {
         this.keepAlive = setInterval(() => this.sendJson({ type: "KeepAlive" }), 8000);
         if (conn.kind === "relay") this.scheduleRollover();
       } else {
+        this.nextOpenedAt = Date.now();
         // Nobody is talking to it yet: stream silence so it stays open.
         this.nextSilence = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send(SILENCE), 100);
       }
@@ -233,6 +236,13 @@ export class InterviewAgent {
       }
       if (ws !== this.ws) return;
       this.closeVoiceClock();
+      // The relay ended the interview after end_interview (4410): end it here as well.
+      if (ev.code === 4410 && this.pendingEnd && !this.ended) {
+        const end = this.pendingEnd;
+        this.pendingEnd = null;
+        this.events.onInterviewerEnded?.(end.reason);
+        return;
+      }
       if (!this.ended) {
         console.warn("[voice] connection closed", { code: ev.code, reason: ev.reason, wasClean: ev.wasClean });
         // Deepgram (or the relay) usually explains why before it closes; keep that on screen.
@@ -253,11 +263,13 @@ export class InterviewAgent {
     return ws;
   }
 
-  private scheduleRollover() {
+  /** Times the next hand-over from when this connection opened: the relay's limit counts from then. */
+  private scheduleRollover(openedAt = Date.now()) {
+    const age = Date.now() - openedAt;
     this.rolloverTimers.forEach(clearTimeout);
     this.rolloverTimers = [
-      setTimeout(() => this.prepareNext(), ROLLOVER_PREPARE_MS),
-      setTimeout(() => this.switchToNext(), ROLLOVER_FORCE_MS),
+      setTimeout(() => this.prepareNext(), Math.max(0, ROLLOVER_PREPARE_MS - age)),
+      setTimeout(() => this.switchToNext(), Math.max(0, ROLLOVER_FORCE_MS - age)),
     ];
   }
 
@@ -290,7 +302,7 @@ export class InterviewAgent {
     this.nextReady = false;
     this.ws = next;
     this.part += 1;
-    this.scheduleRollover();
+    this.scheduleRollover(this.nextOpenedAt);
     if (old) {
       old.onmessage = old.onclose = old.onerror = null;
       try {

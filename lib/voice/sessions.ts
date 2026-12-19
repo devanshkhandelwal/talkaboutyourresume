@@ -15,7 +15,8 @@ export type VoiceSession = {
 export const GRACE_MS = 90_000;
 
 const key = (id: string) => `voice:${id}`;
-const latestKey = (id: string) => `voice:${id}:latest`;
+/** Which connection holds the interview: a hash of part, conn, and during a handover prev/prevAt. */
+const leaseKey = (id: string) => `voice:${id}:lease`;
 
 // Redis in production. Without it (local development and the relay test), a
 // process-local map: fine for one server process, which is why relayAvailable()
@@ -35,6 +36,7 @@ async function kvSet(k: string, value: string, ttlSeconds: number) {
 }
 
 export async function createVoiceSession(id: string, s: VoiceSession): Promise<void> {
+  // A ceiling: the relay deletes it as soon as the interview is over (releasePart, endVoiceSession).
   const ttl = Math.ceil((s.maxMs + GRACE_MS) / 1000) + 600;
   await kvSet(key(id), JSON.stringify(s), ttl);
 }
@@ -47,20 +49,159 @@ export async function getVoiceSession(id: string): Promise<VoiceSession | null> 
 /** When the interview must be over, relay connections included. */
 export const sessionDeadline = (s: VoiceSession) => s.startedAt + s.maxMs + GRACE_MS;
 
+// The connection lease. One interview has one live relay connection, plus the one
+// it's handing over to: part 0 only if nothing has claimed the interview, then only
+// the next part (latest + 1), and not while an earlier handover is still finishing.
+// Each claim records the connection's own id, so the replaced one can tell it's
+// been replaced and close. One Lua script per step, so two sockets can't both win.
+
 /**
- * Records that connection `part` of an interview has opened. Returns false for a
- * part older than the newest one seen (a stale or replayed connection).
+ * Longest a handover may keep two connections open before another one is allowed.
+ * Longer than the relay lets a replaced part stay open (its 15 s check plus a 60 s
+ * overlap), so there are never three.
  */
-export async function claimPart(id: string, part: number): Promise<boolean> {
-  const latest = Number((await kvGet(latestKey(id))) ?? -1);
-  if (part < latest) return false;
-  await kvSet(latestKey(id), String(part), 60 * 60);
-  return true;
+export const HANDOVER_MS = 90_000;
+const LEASE_TTL_S = 60 * 60;
+
+// KEYS[1] lease; ARGV part, conn, now, HANDOVER_MS, ttl. 1 if claimed, -1 if the interview has ended.
+const CLAIM = `
+if redis.call('HEXISTS', KEYS[1], 'ended') == 1 then return -1 end
+if redis.call('HEXISTS', KEYS[1], 'ending') == 1 then return 0 end
+local latest = tonumber(redis.call('HGET', KEYS[1], 'part') or '-1')
+if tonumber(ARGV[1]) ~= latest + 1 then return 0 end
+local prevAt = tonumber(redis.call('HGET', KEYS[1], 'prevAt') or '0')
+if prevAt > 0 and tonumber(ARGV[3]) - prevAt < tonumber(ARGV[4]) then return 0 end
+local holder = redis.call('HGET', KEYS[1], 'conn')
+if holder then redis.call('HSET', KEYS[1], 'prev', holder, 'prevAt', ARGV[3]) end
+redis.call('HSET', KEYS[1], 'part', ARGV[1], 'conn', ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[5])
+return 1`;
+
+// KEYS[1] lease, KEYS[2] the session; ARGV conn, now, HANDOVER_MS. 1 a replaced
+// connection closed (the handover is done); 2 the new connection failed mid-handover
+// (the old one holds the interview again, so the browser can retry that part); 3 the
+// last connection closed: the interview is over (the browser never reconnects to a
+// session; a new interview gets a new one), so it's marked ended and its Settings,
+// resume excerpts included, are deleted.
+const RELEASE = `
+local holder = redis.call('HGET', KEYS[1], 'conn')
+local prev = redis.call('HGET', KEYS[1], 'prev')
+local prevAt = tonumber(redis.call('HGET', KEYS[1], 'prevAt') or '0')
+if prev == ARGV[1] then redis.call('HDEL', KEYS[1], 'prev', 'prevAt') return 1 end
+if holder ~= ARGV[1] then return 0 end
+if prev and tonumber(ARGV[2]) - prevAt < tonumber(ARGV[3]) then
+  redis.call('HSET', KEYS[1], 'part', tonumber(redis.call('HGET', KEYS[1], 'part')) - 1, 'conn', prev)
+  redis.call('HDEL', KEYS[1], 'prev', 'prevAt')
+  return 2
+end
+redis.call('HSET', KEYS[1], 'ended', '1')
+redis.call('DEL', KEYS[2])
+return 3`;
+
+type Lease = { part?: string; conn?: string; prev?: string; prevAt?: string; ended?: string; ending?: string; expires?: number };
+// The same steps on the process-local map, for development without Redis. Entries
+// expire like the Redis hash does (pruned on each claim).
+const memoryLeases = new Map<string, Lease>();
+const memoryLease = (id: string): Lease => {
+  const lease = memoryLeases.get(id) ?? {};
+  lease.expires = Date.now() + LEASE_TTL_S * 1000;
+  memoryLeases.set(id, lease);
+  return lease;
+};
+function memoryClaim(l: Lease, part: number, conn: string, now: number): number {
+  if (l.ended) return -1;
+  if (l.ending) return 0;
+  if (part !== Number(l.part ?? -1) + 1) return 0;
+  if (Number(l.prevAt ?? 0) > 0 && now - Number(l.prevAt) < HANDOVER_MS) return 0;
+  if (l.conn) Object.assign(l, { prev: l.conn, prevAt: String(now) });
+  Object.assign(l, { part: String(part), conn });
+  return 1;
+}
+function memoryRelease(l: Lease, conn: string, now: number): number {
+  const { prev, prevAt } = l;
+  if (prev === conn) {
+    delete l.prev;
+    delete l.prevAt;
+    return 1;
+  }
+  if (l.conn !== conn) return 0;
+  if (prev && now - Number(prevAt) < HANDOVER_MS) {
+    Object.assign(l, { part: String(Number(l.part) - 1), conn: prev });
+    delete l.prev;
+    delete l.prevAt;
+    return 2;
+  }
+  l.ended = "1";
+  return 3;
 }
 
-/** The newest connection part opened for an interview. */
-export async function latestPart(id: string): Promise<number> {
-  return Number((await kvGet(latestKey(id))) ?? -1);
+/**
+ * Claims the interview for connection `part`, identified by `conn` (unique per
+ * socket). "refused" for a part that isn't next in line: a stale, replayed or
+ * parallel connection, or a second handover while one is still finishing.
+ */
+export async function claimPart(id: string, part: number, conn: string): Promise<"claimed" | "refused" | "ended"> {
+  const now = Date.now();
+  let result: number;
+  if (redisEnabled) result = Number(await redis(["EVAL", CLAIM, 1, leaseKey(id), part, conn, now, HANDOVER_MS, LEASE_TTL_S]));
+  else {
+    for (const [k, l] of memoryLeases) if ((l.expires ?? 0) < now) memoryLeases.delete(k);
+    for (const [k, v] of memory) if (v.expires < now) memory.delete(k);
+    result = memoryClaim(memoryLease(id), part, conn, now);
+  }
+  return result === 1 ? "claimed" : result === -1 ? "ended" : "refused";
+}
+
+/** Gives up connection `conn`'s claim when it closes. Returns what that meant (see RELEASE). */
+export async function releasePart(id: string, conn: string): Promise<number> {
+  const now = Date.now();
+  if (redisEnabled) return Number(await redis(["EVAL", RELEASE, 2, leaseKey(id), key(id), conn, now, HANDOVER_MS]));
+  const lease = memoryLeases.get(id);
+  const result = lease ? memoryRelease(lease, conn, now) : 0;
+  if (result === 3) memory.delete(key(id));
+  return result;
+}
+
+/** Whether connection `conn` still holds the interview, a newer part replaced it, or the interview has ended. */
+export async function leaseStatus(id: string, conn: string): Promise<"current" | "replaced" | "ended"> {
+  const [holder, ended] = redisEnabled
+    ? (((await redis(["HMGET", leaseKey(id), "conn", "ended"])) ?? []) as (string | null)[])
+    : [memoryLeases.get(id)?.conn, memoryLeases.get(id)?.ended];
+  return ended ? "ended" : holder === conn ? "current" : "replaced";
+}
+
+/**
+ * Marks the interview over (the interviewer ended it): no connection may claim it
+ * again, and connections still open close at their next check. The Settings, with
+ * the resume excerpts in the prompt, are deleted; only the ended mark stays, for
+ * the lease's TTL.
+ */
+export async function endVoiceSession(id: string): Promise<void> {
+  if (redisEnabled) {
+    await redis(["HSET", leaseKey(id), "ended", "1"]);
+    await redis(["EXPIRE", leaseKey(id), LEASE_TTL_S]);
+    await redis(["DEL", key(id)]);
+  } else {
+    memoryLease(id).ended = "1";
+    memory.delete(key(id));
+  }
+}
+
+/**
+ * While the interviewer's closing line plays after end_interview: no new part may
+ * claim the interview, so no new Deepgram session opens in that window. Cleared if
+ * the call is cancelled.
+ */
+export async function setVoiceSessionEnding(id: string, ending: boolean): Promise<void> {
+  if (redisEnabled) await redis(ending ? ["HSET", leaseKey(id), "ending", "1"] : ["HDEL", leaseKey(id), "ending"]);
+  else if (ending) memoryLease(id).ending = "1";
+  else delete memoryLease(id).ending;
+}
+
+/** Whether the interview has ended (see endVoiceSession). */
+export async function voiceSessionEnded(id: string): Promise<boolean> {
+  if (redisEnabled) return Boolean(await redis(["HGET", leaseKey(id), "ended"]));
+  return Boolean(memoryLeases.get(id)?.ended);
 }
 
 export const relayAvailable = () => redisEnabled && Boolean(process.env.DEEPGRAM_API_KEY);

@@ -1,6 +1,7 @@
 import { upgradeWebSocket } from "@vercel/functions";
 import { NextRequest, NextResponse } from "next/server";
 import { runRelay } from "@/lib/voice/relay";
+import { voiceSessionEnded } from "@/lib/voice/sessions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,6 +24,10 @@ export async function GET(req: NextRequest) {
   const part = Number(url.searchParams.get("p") ?? "0");
   if (!/^[0-9a-f-]{36}$/.test(sessionId) || !Number.isInteger(part) || part < 0 || part > 50) {
     return NextResponse.json({ error: "Bad request." }, { status: 400 });
+  }
+  // The interviewer ended it (end_interview): no reconnecting. (The relay checks again when it claims.)
+  if (await voiceSessionEnded(sessionId).catch(() => false)) {
+    return NextResponse.json({ error: "This interview has ended." }, { status: 410 });
   }
   return upgradeWebSocket((ws) => runRelay(ws, { sessionId, part, apiKey: key, connectionMs: CONNECTION_MS }));
 }
