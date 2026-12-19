@@ -353,9 +353,9 @@ export type SteerSpec = {
   /**
    * A move-on ("practice", "topic", "revisit", "any"), or one of the fixed one-turn
    * directives: "ease" (a flustered candidate), "checkIn" (lib/crisis.ts) or
-   * "retryDone" (a retry's last reply).
+   * "retryDone" (a retry's last reply) or "timeUp" (the reply before the closing line).
    */
-  action: "practice" | "topic" | "revisit" | "any" | "ease" | "checkIn" | "retryDone";
+  action: "practice" | "topic" | "revisit" | "any" | "ease" | "checkIn" | "retryDone" | "timeUp";
   /** Practice question or resume topic index; for a revisit, the topic it's about, if any. */
   index?: number;
   /** For a revisit: what stayed vague, from gradeAnswer's fixed list. */
@@ -413,7 +413,15 @@ export function actionFromSpec(spec: unknown, practice: string[], topics: Topic[
 }
 
 /** The fixed one-turn directives that aren't an Action: their text never depends on the browser. */
-const FIXED_DIRECTIVES = { checkIn: CHECK_IN_DIRECTIVE, retryDone: RETRY_DONE_DIRECTIVE } as const;
+/**
+ * Time's nearly up: the reply to this answer only acknowledges it, and the app says
+ * CLOSING_LINE right after. Sent when the candidate starts answering, so the close
+ * never comes after a question they didn't get to answer.
+ */
+export const TIME_UP_DIRECTIVE =
+  'This overrides the follow-up rules above for your next reply only, and replaces any earlier directive. The interview is almost out of time. Give one short, neutral acknowledgment of their answer with no praise, like "Got it, thanks.", and nothing else. Don\'t ask a question in this reply.';
+
+const FIXED_DIRECTIVES = { checkIn: CHECK_IN_DIRECTIVE, retryDone: RETRY_DONE_DIRECTIVE, timeUp: TIME_UP_DIRECTIVE } as const;
 const fixedDirective = (kind: keyof typeof FIXED_DIRECTIVES, n: number) => `DIRECTIVE ${n}. ${FIXED_DIRECTIVES[kind]}`;
 
 /**
@@ -423,7 +431,7 @@ const fixedDirective = (kind: keyof typeof FIXED_DIRECTIVES, n: number) => `DIRE
 export function directiveForSpec(spec: unknown, practice: string[], topics: Topic[]): string | null {
   if (!spec || typeof spec !== "object") return null;
   const s = spec as Partial<SteerSpec>;
-  if (s.action === "checkIn" || s.action === "retryDone") return fixedDirective(s.action, Number.isInteger(s.n) && s.n! > 0 ? Math.min(s.n!, 999) : 1);
+  if (s.action === "checkIn" || s.action === "retryDone" || s.action === "timeUp") return fixedDirective(s.action, Number.isInteger(s.n) && s.n! > 0 ? Math.min(s.n!, 999) : 1);
   const move = actionFromSpec(spec, practice, topics);
   return move ? directiveFor(move.action, move.n, topics, { followThrough: move.followThrough }) : null;
 }
@@ -499,6 +507,8 @@ export class InterviewController {
   private followThrough: Action | null = null;
   /** The directive out now is a second try: if it's ignored too, let it go. */
   private throughNow = false;
+  /** The ease directive for the current flustered moment has gone out. */
+  private easeSent = false;
   /** The interview is ending for the candidate's wellbeing (lib/crisis.ts): no more steering. */
   private stopped = false;
   /** A retry that's done (follow-ups spent, or a complete answer): the app should close now. */
@@ -553,6 +563,12 @@ export class InterviewController {
    * The candidate said something that may or may not be a crisis (lib/crisis.ts): the
    * next reply pauses and checks in, in place of this turn's directive.
    */
+  timeUp(): Steer {
+    this.stop();
+    this.log.push({ line: this.lines, event: "time up" });
+    return this.fixed("timeUp");
+  }
+
   checkIn(): Steer {
     this.log.push({ line: this.lines, event: "check in" });
     return this.fixed("checkIn");
@@ -564,6 +580,11 @@ export class InterviewController {
     if (this.followThrough) {
       const action = this.followThrough;
       this.followThrough = null;
+      if (this.o.retry) {
+        this.closeDue = true;
+        this.log.push({ line: this.lines, event: "retry done: move-on ignored" });
+        return this.fixed("retryDone");
+      }
       this.expected = action;
       this.directed = true;
       this.throughNow = true;
@@ -576,8 +597,10 @@ export class InterviewController {
       action = this.queued;
       this.queued = null;
       queued = " (queued)";
-    } else if (this.s.eased) {
-      // They got flustered on this story last time: off it, gently.
+    } else if (this.s.eased && !this.easeSent) {
+      // They got flustered on this story last time: off it, gently. Once: the next
+      // ordinary answer clears it (onCandidate).
+      this.easeSent = true;
       action = { kind: "ease", reason: "after a flustered answer" };
     } else {
       const c = this.context();
@@ -607,6 +630,9 @@ export class InterviewController {
       this.lastQuestion,
       this.s.storyQuestions.slice(0, -1),
     );
+    // They answered normally after being eased: back to ordinary rules.
+    if (this.s.eased && this.easeSent && grade.grade !== "distressed") this.s.eased = this.easeSent = false;
+    if (grade.grade === "distressed") this.easeSent = false;
     for (const n of numbersIn(text)) this.said.add(n);
     const action = decide(this.s, grade, this.context());
     if (action.kind === "move_on" && action.to.kind === "revisit") this.s.revisited.add(action.to.note.story);

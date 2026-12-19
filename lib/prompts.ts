@@ -254,7 +254,7 @@ export const GOODBYE = /\b(good ?bye|take care|best of luck|good luck with|have 
 // and falls back to GOODBYE_LINE if it still doesn't.
 
 /** What the interviewer says, word for word, when time is up. Follows its last question, so it moves on from it. */
-export const CLOSING_LINE = "Actually, let's leave it there, since we're just about out of time. Before we wrap up, what questions do you have for me?";
+export const CLOSING_LINE = "We're just about out of time. Before we wrap up, what questions do you have for me?";
 
 /** CLOSING_LINE for a retry the controller ended early (follow-ups spent): time isn't up, the answer's done. */
 export const RETRY_CLOSING_LINE = "Thanks for taking another pass at that one. Before we finish, is there anything you'd like to ask me?";

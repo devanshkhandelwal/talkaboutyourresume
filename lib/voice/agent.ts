@@ -93,6 +93,10 @@ export class InterviewAgent {
   private agentSpeaking = false;
   // Stats for nerds: when the candidate's current turn started, response times, audio received.
   private userTurnStartedAt: number | null = null;
+  /** The candidate is in the middle of an answer (started talking, not transcribed yet). */
+  get candidateAnswering() {
+    return this.userTurnStartedAt !== null;
+  }
   private latencies: TurnLatency[] = [];
   private interviewerSamples = 0;
   private agentThinking = false;
