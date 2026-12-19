@@ -167,7 +167,7 @@
 .plan li { display: flex; align-items: flex-start; gap: 10px; }
 .plan li svg { flex: 0 0 auto; margin-top: 4px; color: var(--ink); }
 .plan-cta { margin-top: 28px; }
-.plan-cta p:not([role="alert"]) { display: none; }
+.plan-cta p:not([role="alert"]):not(.upload-consent) { display: none; }
 /* Pro is drawn inverted, so the two plans read apart at a glance. */
 .plan-pro { background: var(--ink); color: var(--paper); }
 .plan-pro ul { color: var(--paper); border-top-color: var(--paper); }
@@ -178,8 +178,8 @@
 .home-close { position: relative; margin-top: clamp(40px, 6vw, 80px); min-height: 300px; display: flex; align-items: center; overflow: hidden; color: var(--ink); background: var(--paper); border-top: 2px solid var(--ink); }
 .home-close-inner { position: relative; z-index: 1; width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 24px; padding: 64px var(--gutter); }
 .home-h2.on-scene { margin: 0; max-width: 18ch; }
-/* The file hint is already in the hero. */
-.home-close-inner p:not([role="alert"]) { display: none; }
+/* The file hint is already in the hero. The consent line stays next to every upload button. */
+.home-close-inner p:not([role="alert"]):not(.upload-consent) { display: none; }
 .home .site-footer { border-top: 2px solid var(--ink); }
 
 /* Narrower windows: stack the hero. Copy first, then the room as its own panel,

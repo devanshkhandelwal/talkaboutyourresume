@@ -3,7 +3,7 @@ import type { AnswerFeedback, FeedbackReport, Verdict } from "./types";
 
 // Saved interviews for signed-in users, in Neon Postgres (DATABASE_URL comes from
 // the Vercel integration). Only scores and feedback are kept: no transcripts,
-// resume text or audio.
+// resume text or audio, and not the verbatim "best line" either (only why it worked).
 
 export const dbEnabled = Boolean(process.env.DATABASE_URL);
 
@@ -33,8 +33,7 @@ async function db() {
         created_at timestamptz NOT NULL DEFAULT now(),
         UNIQUE (user_id, started_at)
       )`;
-    await sql!`CREATE INDEX IF NOT EXISTS interviews_user_started ON interviews (user_id, started_at DESC)`;
-  })().catch((err) => {
+    await sql!`CREATE INDEX IF NOT EXISTS interviews_user_started ON interviews (user_id, started_at DESC)`;  })().catch((err) => {
     ready = null;
     throw err;
   });
@@ -53,7 +52,8 @@ export type SavedInterview = {
   strongCount: number;
   answerCount: number;
   summary: string;
-  bestMoment: FeedbackReport["bestMoment"];
+  /** Why their best line worked. The line itself (a verbatim quote) isn't saved. */
+  bestMoment: Pick<NonNullable<FeedbackReport["bestMoment"]>, "why"> | null;
   answers: SavedAnswer[];
 };
 
@@ -73,14 +73,15 @@ export function cleanInterview(input: unknown): NewInterview | null {
     return [{ title: cap(r.title, 200), question: r.question ? cap(r.question, 300) : undefined, verdict: r.verdict as Verdict, tip: cap(r.tip, 600) }];
   });
   if (answers.length === 0) return null;
-  const best = x.bestMoment as { quote?: unknown; why?: unknown } | null | undefined;
+  const best = x.bestMoment as { why?: unknown } | null | undefined;
   return {
     startedAt: started.toISOString(),
     durationSec: Math.max(0, Math.min(60 * 60, Math.round(Number(x.durationSec) || 0))),
     interviewerId: cap(x.interviewerId, 40),
     isRetry: Boolean(x.isRetry),
     summary: cap(x.summary, 2000),
-    bestMoment: best && best.quote ? { quote: cap(best.quote, 600), why: cap(best.why, 600) } : null,
+    // Any quote sent along is dropped: a verbatim line of the transcript isn't kept.
+    bestMoment: best && best.why ? { why: cap(best.why, 600) } : null,
     answers,
   };
 }
@@ -88,8 +89,8 @@ export function cleanInterview(input: unknown): NewInterview | null {
 /** The most interviews kept per user; saving one more drops the oldest. */
 export const MAX_SAVED_INTERVIEWS = 500;
 
-/** Saves one interview. Saving the same interview twice is a no-op. Returns true if it was new. */
-export async function saveInterview(userId: string, i: NewInterview): Promise<boolean> {
+/** Saves one interview. Saving the same interview twice is a no-op. Returns its id, and whether it was new. */
+export async function saveInterview(userId: string, i: NewInterview): Promise<{ id: string | null; created: boolean }> {
   const q = await db();
   const strong = i.answers.filter((a) => a.verdict === "strong").length;
   const rows = await q`
@@ -98,11 +99,14 @@ export async function saveInterview(userId: string, i: NewInterview): Promise<bo
             ${i.bestMoment ? JSON.stringify(i.bestMoment) : null}, ${JSON.stringify(i.answers)})
     ON CONFLICT (user_id, started_at) DO NOTHING
     RETURNING id`;
-  if (rows.length === 0) return false;
+  if (rows.length === 0) {
+    const existing = await q`SELECT id FROM interviews WHERE user_id = ${userId} AND started_at = ${i.startedAt}`;
+    return { id: existing.length ? String(existing[0].id) : null, created: false };
+  }
   await q`
     DELETE FROM interviews WHERE user_id = ${userId} AND id IN (
       SELECT id FROM interviews WHERE user_id = ${userId} ORDER BY started_at DESC OFFSET ${MAX_SAVED_INTERVIEWS})`;
-  return true;
+  return { id: String(rows[0].id), created: true };
 }
 
 /** A user's interviews, newest first. */
@@ -120,7 +124,7 @@ export async function listInterviews(userId: string, limit = 200): Promise<Saved
     strongCount: Number(r.strong_count),
     answerCount: Number(r.answer_count),
     summary: String(r.summary),
-    bestMoment: (r.best_moment as SavedInterview["bestMoment"]) ?? null,
+    bestMoment: (r.best_moment as { why?: string } | null)?.why ? { why: String((r.best_moment as { why: string }).why) } : null,
     answers: (r.answers as SavedAnswer[]) ?? [],
   }));
 }
@@ -130,4 +134,18 @@ export async function deleteInterviews(userId: string): Promise<number> {
   const q = await db();
   const rows = await q`DELETE FROM interviews WHERE user_id = ${userId} RETURNING id`;
   return rows.length;
+}
+
+/** Every user id with at least one saved interview, for the daily cleanup. */
+export async function listUserIds(): Promise<string[]> {
+  const q = await db();
+  const rows = await q`SELECT DISTINCT user_id FROM interviews`;
+  return rows.map((r) => String(r.user_id));
+}
+
+/** Deletes one of a user's interviews. Someone else's id matches nothing. Returns true if it was there. */
+export async function deleteInterview(userId: string, id: string): Promise<boolean> {
+  const q = await db();
+  const rows = await q`DELETE FROM interviews WHERE user_id = ${userId} AND id = ${id} RETURNING id`;
+  return rows.length > 0;
 }

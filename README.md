@@ -56,7 +56,7 @@ flowchart LR
   S & R & F -.->|counts| U[("Upstash Redis")]
 ```
 
-- **The server never sees your audio.** `/api/session` exchanges the Deepgram key for a temporary token that expires two minutes after the interview's time limit; the browser opens the voice WebSocket with it directly. The real key never leaves the server.
+- **Audio passes through, never stored.** In production the browser's voice WebSocket goes to our relay (`/api/voice`), which holds the Deepgram key and the session's Settings and forwards audio both ways without keeping it. Direct mode (a temporary Deepgram token in the browser) only runs with `ALLOW_DIRECT_VOICE=1`. The real key never leaves the server.
 - **Reliable JSON from Claude.** `askJson` in `lib/claude.ts` has Claude answer by calling a tool whose input schema is the exact shape needed, so routes get parsed, typed objects.
 - **Gapless, interruptible audio.** An AudioWorklet (`public/mic-processor.js`) turns the mic into 16 kHz PCM off the main thread; replies are scheduled back to back on the audio clock and all stop at once on barge-in.
 - **The app drives the flow; the model words it.** Told to "wrap up", the model kept digging (0 of 4 closed in tests), so the app makes the interviewer say the closing line at the next pause (`InjectAgentMessage`) and adds closing rules (`UpdatePrompt`, which appends); a goodbye line is the fallback. One Settings builder (`lib/agentSettings.ts`) serves the app and the evals.
@@ -87,15 +87,36 @@ The evals also found Deepgram behaviors worth knowing: `UpdatePrompt` appends ra
 
 ## Data and privacy
 
+Where data goes:
+
+| Provider | What it gets | Retention |
+|---|---|---|
+| Anthropic | Resume text with most contact details removed (emails, phone numbers, profile links, the header's street address and ZIP; best effort, `lib/redact.ts`) (Haiku reads it); after the call, the transcript, resume topics and planned answers (Sonnet writes feedback) | Per [Anthropic's policy](https://www.anthropic.com/legal/privacy) |
+| Deepgram | Mic audio, through our relay (always on Vercel; a browser token only with `ALLOW_DIRECT_VOICE=1`); the interviewer prompt (first name, headline, resume topics and flags, practice questions) and the whole conversation, which Deepgram passes to Claude as the think model. Every session's Settings set `mip_opt_out: true` | Per [Deepgram's policy](https://deepgram.com/privacy) |
+| Clerk (signed in) | Google account name, email, picture | Per [Clerk's policy](https://clerk.com/legal/privacy) |
+| Vercel | Hosting request logs (IP addresses) and our server logs (errors, 8-character session ids; no resume text, transcript or email); cookieless Web Analytics | Per [Vercel's policy](https://vercel.com/legal/privacy-policy) |
+| `ALERT_WEBHOOK_URL` (Slack/Discord) | Budget alerts (the day's total) and voice-watch alerts (session times, minutes, cost, balance). Nothing about a person | Per that service |
+
+Where it's kept:
+
 | Data | Where it lives | Lifetime |
 |---|---|---|
 | Resume text, transcript, feedback, planned answers, voice measurements | The browser tab (`sessionStorage`) | Until the tab closes |
 | Interview audio | Browser memory | Until refresh |
-| Saved interviews (signed in): score, verdicts, tips, summary, best line | Neon Postgres | Until you delete them or your account |
-| Daily usage counts, recent upload types and sizes | Upstash Redis | 400 days / last 500 |
-| Waitlist emails | Upstash Redis | Until deleted |
+| Practice dates, theme choice | The browser (`localStorage`) | Until browser data is cleared |
+| Saved interviews (signed in): date, length, interviewer, condensed questions, verdicts, tips (may quote a few words), summary, why the best moment worked. No transcript, resume, audio or verbatim best line | Neon Postgres | Until the user removes one (results page or profile), deletes all, or deletes the account (webhook, plus the daily cleanup) |
+| Relay session: `voice:{id}` (Settings, including the interviewer prompt), `:history` (the conversation, last 80 lines), `:extras` (prompt additions by id; a resume that arrived late) | Upstash Redis | Deleted when the interview ends or its last connection closes; otherwise expires 10 min after the interview's deadline (~27 min from the start) |
+| Relay lease `voice:{id}:lease`: connection ids, ended flag | Upstash Redis | 1 hour |
+| Interview record `interview:{id}`: quota key, whose (`u:<Clerk userId>` or `ip:<HMAC>`), SHA-256 of the owner token, start time, reserved cost; `:released` | Upstash Redis | 26 hours |
+| Budget: `spend:{day}`, `interview:{id}:settled` / `:connected`, alert flags | Upstash Redis | 8 days |
+| Daily counters `interviews`, `retries`, `resume-reads`, `feedback`, `track`, `waitlist`, `saves`, `releases`, keyed by `u:<Clerk userId>` or `ip:<HMAC of the IP>` (`IP_HASH_SECRET`) | Upstash Redis | 26 hours |
+| Email-domain verdict `email-ok:{domains}:{userId}` (only with `ALLOWED_EMAIL_DOMAINS`) | Upstash Redis | 5 min (allowed) / 1 min (refused) |
+| Voice-watch dedupe and last balance (`voicewatch:*`) | Upstash Redis | Up to 2 days |
+| Upload records: type, size, outcome (never name or content) | Upstash Redis | Last 500 |
+| Daily usage counts | Upstash Redis | 400 days |
+| Waitlist emails (`emails`, `email_log` of the latest 5,000) and the account link `waitlist-user:{userId}` | Upstash Redis | 12 months (daily cleanup), or on account deletion if linked |
 
-Resume text, transcripts and planned answers go to Anthropic, and mic audio to Deepgram, only to run the session. No transcripts, resumes or audio are ever saved server-side. The plain-language version is at [/privacy](https://talkaboutyourresume.vercel.app/privacy).
+Nothing from a practice session is shared with employers or sold. The plain-language version is at [/privacy](https://talkaboutyourresume.vercel.app/privacy); terms are at [/terms](https://talkaboutyourresume.vercel.app/terms).
 
 ## Tech stack
 
@@ -141,9 +162,9 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 | `REQUIRE_SIGNIN`, `ALLOWED_EMAIL_DOMAINS` | No | Interviews and feedback only for accounts (at these email domains) |
 | `DAILY_BUDGET_USD`, `INTERVIEW_COST_ESTIMATE_USD` | No | Daily spending cap for the whole app (75) and the estimate each interview reserves (1.25) |
 | `ALERT_WEBHOOK_URL` | No | Slack/Discord webhook for budget and voice usage alerts |
-| `CRON_SECRET` | Production | Lets Vercel's scheduler run the voice usage watch every 15 minutes |
+| `CRON_SECRET` | Production | Lets Vercel's scheduler run the voice usage watch every 15 minutes and the daily cleanup (`/api/cron/cleanup`: saved interviews of deleted accounts, waitlist emails over 12 months old) |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | No | Google sign-in and profiles (added by the Clerk integration) |
-| `CLERK_WEBHOOK_SIGNING_SECRET` | No | Deletes saved interviews when an account is deleted |
+| `CLERK_WEBHOOK_SIGNING_SECRET` | No | Deletes saved interviews (and a known waitlist email) when an account is deleted |
 | `DATABASE_URL` | No | Saved interviews (added by the Neon integration) |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | On Vercel | Limits, budget, usage counts, waitlist, and the voice relay. Vercel deployments (Production and Preview) only run interviews through the relay, which needs Redis; without it they refuse interviews, resume reads and feedback (503). Locally (`next dev` or `next start`) it's optional and nothing is limited. The Vercel integration's `*_KV_REST_API_URL` / `_TOKEN` names also work |
 | `VOICE_RELAY` | No | Locally: `1` sends every interview through the voice relay (needs Redis and `vercel dev`), `0` never. Ignored on Vercel, which always uses the relay |
@@ -157,7 +178,7 @@ npm run eval:pauses # turn-taking: does a thinking pause get cut in on? (Deepgra
 1. Import the repo in Vercel. The framework is detected automatically.
 2. Add `ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY` and `PROFILE_SIGNING_SECRET`.
 3. From the Vercel Marketplace, connect **Upstash for Redis**, **Neon** and **Clerk** to the project. Each adds its own environment variables. Or from the CLI: `vercel integration add neon` and `vercel integration add clerk`. Make sure the Upstash variables are set for both Production and Preview: interviews on either need them.
-4. In Clerk: turn on Google, and add a webhook to `https://<your domain>/api/clerk-webhook` for `user.created` and `user.deleted`; put its signing secret in `CLERK_WEBHOOK_SIGNING_SECRET`.
+4. In Clerk: turn on Google, and add a webhook to `https://<your domain>/api/clerk-webhook` for `user.created` and `user.deleted`; put its signing secret in `CLERK_WEBHOOK_SIGNING_SECRET`. Without it, deleting an account leaves its saved interviews until the daily cleanup.
 5. Set `ADMIN_USER_IDS` (or `STATS_KEY`), `IP_HASH_SECRET`, `CRON_SECRET` and `ALERT_WEBHOOK_URL`, and turn on Web Analytics in the project's Analytics tab.
 6. Before sharing publicly, set spending limits in the Deepgram and Anthropic consoles.
 
@@ -174,6 +195,7 @@ app/
   profile/page.tsx        Saved interviews and progress (signed in)
   stats/page.tsx          Private usage funnel (STATS_KEY)
   privacy/page.tsx        Plain-language privacy
+  terms/page.tsx          Terms of use: 18+, practice only, recording consent, acceptable use
   api/resume              PDF/DOCX → text → Claude → topics, claim ids, usage
   api/session             Limits, Deepgram token, interviewer prompt and voice settings
   api/feedback            Transcript (+ planned answers) → Claude → verdict per answer, best moment, planned vs said
@@ -195,7 +217,7 @@ lib/
 components/               UI pieces: PixelScene, AudioPlayer, ResumeHeatmap, PlannedAnswers, StatsForNerds, ...
 evals/                    Interviewer evals (simulated candidates, judge, results) and the pause check
 public/mic-processor.js   AudioWorklet: mic → 16 kHz PCM
-middleware.ts             Clerk session (pass-through without keys)
+middleware.ts             Blocks cross-site API writes (lib/requestGuard.ts), then the Clerk session
 ```
 
 ## Costs

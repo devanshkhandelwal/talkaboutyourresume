@@ -29,6 +29,7 @@ export function SiteFooter() {
         <nav aria-label="Footer">
           <a href="/#pricing">Pricing</a>
           <a href="/privacy">Privacy</a>
+          <a href="/terms">Terms</a>
           <a href="mailto:hello@talkaboutyourresume.com">Contact</a>
         </nav>
         <span>© {new Date().getFullYear()}</span>

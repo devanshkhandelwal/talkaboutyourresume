@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { auth } from "@clerk/nextjs/server";
-import { cleanInterview, dbEnabled, deleteInterviews, saveInterview } from "@/lib/db";
+import { cleanInterview, dbEnabled, deleteInterview, deleteInterviews, saveInterview } from "@/lib/db";
 import { accountQuotee, trackEvent, underDailyCap } from "@/lib/limits";
 import { authEnabled } from "@/lib/authConfig";
 
@@ -8,6 +8,8 @@ import { authEnabled } from "@/lib/authConfig";
 // here is reachable without one. Each user keeps their latest 500 (lib/db.ts).
 
 const SAVES_PER_DAY = 100;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: NextRequest) {
   if (!authEnabled) return NextResponse.json({ error: "Accounts aren't set up." }, { status: 503 });
@@ -21,24 +23,28 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "That's a lot of saving for one day. Try again tomorrow." }, { status: 429 });
   }
   try {
-    const created = await saveInterview(userId, interview);
+    const { id, created } = await saveInterview(userId, interview);
     if (created) after(() => trackEvent("interview_saved"));
-    return NextResponse.json({ ok: true, created });
+    return NextResponse.json({ ok: true, created, id });
   } catch (err) {
     console.error("[interviews] save", err);
     return NextResponse.json({ error: "Couldn't save this interview. Please try again." }, { status: 500 });
   }
 }
 
-export async function DELETE() {
+/** DELETE ?id=<uuid> removes one interview; with no id, every saved interview. Only ever the caller's own. */
+export async function DELETE(req: NextRequest) {
   if (!authEnabled) return NextResponse.json({ error: "Accounts aren't set up." }, { status: 503 });
   const { userId } = await auth();
   if (!userId) return NextResponse.json({ error: "Sign in first." }, { status: 401 });
+  const id = req.nextUrl.searchParams.get("id");
+  if (id !== null && !UUID.test(id)) return NextResponse.json({ error: "Unknown interview." }, { status: 400 });
   if (!dbEnabled) return NextResponse.json({ ok: true, deleted: 0 });
   try {
-    return NextResponse.json({ ok: true, deleted: await deleteInterviews(userId) });
+    const deleted = id ? Number(await deleteInterview(userId, id)) : await deleteInterviews(userId);
+    return NextResponse.json({ ok: true, deleted });
   } catch (err) {
     console.error("[interviews] delete", err);
-    return NextResponse.json({ error: "Couldn't delete your interviews. Please try again." }, { status: 500 });
+    return NextResponse.json({ error: "Couldn't delete. Please try again." }, { status: 500 });
   }
 }

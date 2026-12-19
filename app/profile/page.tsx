@@ -2,7 +2,7 @@ import Link from "next/link";
 import { auth, currentUser } from "@clerk/nextjs/server";
 import { SiteFooter, SiteHeader } from "@/components/Chrome";
 import { Avatar } from "@/components/Avatar";
-import { DeleteHistory, ProfileSignIn } from "@/components/ProfileActions";
+import { DeleteHistory, DeleteInterview, ProfileSignIn } from "@/components/ProfileActions";
 import { getInterviewer } from "@/lib/interviewers";
 import { dbEnabled, listInterviews, type SavedInterview } from "@/lib/db";
 import { authEnabled } from "@/lib/authConfig";
@@ -162,7 +162,7 @@ export default async function ProfilePage() {
             </Link>
             {interviews.length > 0 && <DeleteHistory count={interviews.length} />}
             <p className="subtle" style={{ margin: "12px 0 0" }}>
-              Saved: scores, verdicts, tips and summaries. Not saved: transcripts, your resume or audio. Deleting your account deletes all of it.
+              Saved: scores, verdicts, tips and summaries. Tips can quote a few of your words. Not saved: transcripts, your resume or audio. Deleting your account deletes all of it.
             </p>
           </section>
         </aside>
@@ -208,7 +208,7 @@ function InterviewItem({ interview: i }: { interview: SavedInterview }) {
           {i.summary && <p style={{ margin: "14px 0 0" }}>{i.summary}</p>}
           {i.bestMoment && (
             <p style={{ margin: "12px 0 0", padding: "10px 12px", borderRadius: 8, border: "2px solid var(--ink)", background: "var(--hl)", color: "#000" }}>
-              <strong>Best moment:</strong> &ldquo;{i.bestMoment.quote}&rdquo;
+              <strong>Best moment:</strong> {i.bestMoment.why}
             </p>
           )}
           <ul style={{ margin: "14px 0 0", padding: 0, listStyle: "none" }}>
@@ -223,6 +223,7 @@ function InterviewItem({ interview: i }: { interview: SavedInterview }) {
               </li>
             ))}
           </ul>
+          <DeleteInterview id={i.id} />
         </div>
       </details>
     </li>
