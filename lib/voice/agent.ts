@@ -4,7 +4,8 @@ import type { TranscriptLine, TurnLatency, VoiceStats } from "../types";
 import { recording } from "./recording";
 import { readLevel } from "./level";
 import { AGENT_URL, type EndReason } from "@/lib/agentSettings";
-import { thinkPrompt } from "@/lib/prompts";
+import type { Steer } from "@/lib/interviewControl";
+import { APP_LINES, appNote, promptAdditionText, thinkPrompt, type AppLineId, type PromptAddition } from "@/lib/prompts";
 
 export type AgentStatus =
   | "connecting"
@@ -36,15 +37,18 @@ export type SilenceWatch = {
   warnMs: number;
   endMs: number;
   /** The line the interviewer says for a step. */
-  line: (step: "nudge" | "warn", muted: boolean) => string;
+  line: (step: "nudge" | "warn", muted: boolean) => AppLineId;
 };
 
 const OUTPUT_RATE = 24000;
 
-/** How /api/session says to connect: through our voice relay, or straight to Deepgram. */
+/**
+ * How /api/session says to connect: through our voice relay, or straight to Deepgram.
+ * Direct mode also gets the nonce that marks the app's notes in the prompt (lib/prompts.ts).
+ */
 export type VoiceConnection =
   | { kind: "relay"; sessionId: string }
-  | { kind: "direct"; token: string; settings: unknown };
+  | { kind: "direct"; token: string; settings: unknown; nonce?: string };
 
 // A relay connection lives under 5 minutes (a Vercel Function on the Hobby plan).
 // Partway through, open the next one with the conversation so far, then switch
@@ -72,7 +76,9 @@ export class InterviewAgent {
   private nextSilence: ReturnType<typeof setInterval> | null = null;
   private rolloverTimers: ReturnType<typeof setTimeout>[] = [];
   private history: { role: "user" | "assistant"; content: string }[] = [];
+  /** Direct mode: the prompt additions' text, kept for UpdateThink. */
   private promptAdditions: string[] = [];
+  private promptIds = new Set<PromptAddition["id"]>();
   private ctx: AudioContext | null = null;
   private mic: MediaStream | null = null;
   private node: AudioWorkletNode | null = null;
@@ -89,8 +95,8 @@ export class InterviewAgent {
   /** The candidate has spoken since the interviewer last finished talking. */
   private userSpokeSinceAgent = false;
   /** A close waiting for a quiet moment (see closeAtNextPause). */
-  private pendingClose: { prompt?: string; line: string } | null = null;
-  private lastClose: { prompt?: string; line: string } | null = null;
+  private pendingClose: { prompt?: PromptAddition; line: AppLineId } | null = null;
+  private lastClose: { prompt?: PromptAddition; line: AppLineId } | null = null;
   private ended = false;
   private openedAt: number | null = null;
   /** Deepgram's own explanation, if it sent one before closing. */
@@ -196,8 +202,8 @@ export class InterviewAgent {
 
     ws.onopen = () => {
       if (conn.kind === "direct") ws.send(JSON.stringify(conn.settings));
-      // The relay builds the Settings itself; later parts carry the conversation over.
-      else ws.send(JSON.stringify(part === 0 ? { type: "RelayStart" } : { type: "RelayStart", history: this.history, prompts: this.promptAdditions }));
+      // The relay builds the Settings itself, and carries the conversation over to later parts.
+      else ws.send(JSON.stringify({ type: "RelayStart" }));
       if (part === 0) {
         this.openedAt = Date.now();
         this.keepAlive = setInterval(() => this.sendJson({ type: "KeepAlive" }), 8000);
@@ -401,7 +407,7 @@ export class InterviewAgent {
         // The interviewer replied: a directive is spent, so swap it back out.
         if (msg.role === "assistant" && this.steering) {
           this.steering = false;
-          if (this.conn?.kind === "relay") this.sendJson({ type: "RelaySteer", directive: null });
+          if (this.conn?.kind === "relay") this.sendJson({ type: "RelaySteer", steer: null });
           else this.sendThink(null);
         }
         if (msg.role && msg.content) {
@@ -566,11 +572,22 @@ export class InterviewAgent {
   }
 
   /**
-   * Add instructions to the interviewer's prompt mid-interview, e.g. to start
-   * wrapping up. Deepgram's UpdatePrompt appends to the current prompt; it does
-   * not replace it, so pass only the new text.
+   * Adds one of the app's notes to the interviewer's prompt mid-interview, e.g. to
+   * start wrapping up, once each. Deepgram's UpdatePrompt appends to the current
+   * prompt. Through the relay only the id goes (RelayPrompt) and the server writes
+   * the text; the resume carries its profile and signature for the server to check.
    */
-  addToPrompt(text: string) {
+  addPrompt(p: PromptAddition) {
+    if (this.promptIds.has(p.id)) return;
+    this.promptIds.add(p.id);
+    if (this.conn?.kind === "relay") {
+      return this.sendJson(p.id === "resumeArrived" ? { type: "RelayPrompt", id: p.id, profile: p.profile, signature: p.signature } : { type: "RelayPrompt", id: p.id });
+    }
+    this.appendPrompt(promptAdditionText(p, this.nonce()));
+  }
+
+  /** Direct mode: appends text to the prompt (UpdatePrompt) and keeps it for UpdateThink. */
+  private appendPrompt(text: string) {
     this.promptAdditions.push(text);
     this.sendJson({ type: "UpdatePrompt", prompt: text });
   }
@@ -581,7 +598,7 @@ export class InterviewAgent {
    * and has the interviewer say `line` word for word. The model alone ignores
    * "wrap up" instructions, so the app decides when the interview closes.
    */
-  closeAtNextPause(prompt: string, line: string) {
+  closeAtNextPause(prompt: PromptAddition, line: AppLineId) {
     this.pendingClose = { prompt, line };
     if (!this.agentSpeaking && !this.agentThinking && !this.userSpokeSinceAgent) this.flushClose();
   }
@@ -591,22 +608,23 @@ export class InterviewAgent {
     if (!close || this.ended) return;
     this.pendingClose = null;
     this.lastClose = close;
-    if (close.prompt) this.addToPrompt(close.prompt);
+    if (close.prompt) this.addPrompt(close.prompt);
     this.say(close.line);
   }
 
   /**
    * A one-turn instruction for the interviewer's next reply, from the interview
    * controller (lib/interviewControl.ts). Sent while the candidate is still talking.
+   * Through the relay only the spec goes; the server words the directive.
    */
-  steer(directive: string) {
+  steer(s: Steer) {
     // UpdateThink replaces the prompt, so only this directive is in it, and it comes
     // out again after the next reply. (UpdatePrompt would pile directives up.)
     this.steering = true;
     this.steers++;
-    if (this.conn?.kind === "relay") return this.sendJson({ type: "RelaySteer", directive });
-    if (!this.think) return this.addToPrompt(directive);
-    this.sendThink(directive);
+    if (this.conn?.kind === "relay") return this.sendJson({ type: "RelaySteer", steer: s.spec });
+    if (!this.think) return this.appendPrompt(appNote(s.directive, this.nonce()));
+    this.sendThink(s.directive);
   }
 
   /**
@@ -614,15 +632,20 @@ export class InterviewAgent {
    * Deepgram's LLM only remembers the last couple of exchanges on its own.
    */
   private remember() {
-    if (this.conn?.kind === "relay") return this.sendJson({ type: "RelaySteer", directive: null });
+    if (this.conn?.kind === "relay") return this.sendJson({ type: "RelaySteer", steer: null });
     this.sendThink(null);
   }
 
   /** The base prompt, anything appended since, the conversation so far, and at most one directive. */
   private sendThink(directive: string | null) {
     if (!this.think) return;
-    const prompt = thinkPrompt(this.think.prompt, this.promptAdditions, this.history, directive);
+    const prompt = thinkPrompt(this.think.prompt, this.promptAdditions, this.history, directive, this.nonce());
     this.sendJson({ type: "UpdateThink", think: { ...this.think, prompt } });
+  }
+
+  /** Direct mode: the nonce for the app's notes. (The relay keeps its own.) */
+  private nonce(): string | undefined {
+    return this.conn?.kind === "direct" ? this.conn.nonce : undefined;
   }
 
   /**
@@ -630,7 +653,7 @@ export class InterviewAgent {
    * refuses while someone is talking. The controller's move-on line; the close
    * replaces it if both are pending.
    */
-  sayAtNextPause(line: string) {
+  sayAtNextPause(line: AppLineId) {
     if (this.pendingClose?.prompt) return;
     this.pendingClose = { line };
     if (!this.agentSpeaking && !this.agentThinking && !this.userSpokeSinceAgent) this.flushClose();
@@ -668,9 +691,13 @@ export class InterviewAgent {
     this.silenceTimer = null;
   }
 
-  /** Have the interviewer say a specific line now. */
-  say(message: string) {
-    this.sendJson({ type: "InjectAgentMessage", message });
+  /**
+   * Have the interviewer say one of the app's lines (APP_LINES) now. Through the relay
+   * only the id goes (RelaySay), and the server speaks its own copy of the line.
+   */
+  say(id: AppLineId) {
+    if (this.conn?.kind === "relay") this.sendJson({ type: "RelaySay", id });
+    else this.sendJson({ type: "InjectAgentMessage", message: APP_LINES[id] });
   }
 
   /**

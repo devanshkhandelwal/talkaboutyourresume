@@ -1,7 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { claude } from "@/lib/claude";
 import { getInterviewer } from "@/lib/interviewers";
-import { DEFAULT_POLICY, InterviewController } from "@/lib/interviewControl";
+import { DEFAULT_POLICY, InterviewController, MOVE_ON_LINES } from "@/lib/interviewControl";
 import { CLOSING_LINE, CLOSING_PROMPT, GOODBYE, GOODBYE_LINE, buildInterviewerPrompt, thinkPrompt, type InterviewMode } from "@/lib/prompts";
 import { buildAgentSettings } from "@/lib/agentSettings";
 import { DeepgramInterviewer } from "./deepgram";
@@ -204,7 +204,7 @@ export async function simulateInterview(o: SimOptions): Promise<SimResult> {
       // Candidate's turn: they see the interviewer as the other speaker.
       const answer = capWords((await call(o.candidateModel, candSystem, messages("user"), 1, 500, tokens.candidate)) || "(long pause)", 120);
       // The candidate starts answering: a directive goes out now if the move-on doesn't depend on the answer.
-      const directive = closing ? null : control?.beforeAnswer();
+      const directive = closing ? null : control?.beforeAnswer()?.directive;
       if (directive) directiveNow = directive;
       // Every turn: the live page swaps in the directive, or just refreshes the conversation.
       if (dg && (directive || o.memory !== false)) await dg.updateThink({ ...settings.agent.think, prompt: livePrompt(directive ?? null) });
@@ -219,7 +219,7 @@ export async function simulateInterview(o: SimOptions): Promise<SimResult> {
       }
       // The reply stayed on the story when a move-on was due: the app says the move-on line right after.
       const moveOn = closing ? null : control?.onInterviewer(reply);
-      if (moveOn) reply = `${reply} ${await interviewerSays(moveOn)}`;
+      if (moveOn) reply = `${reply} ${await interviewerSays(MOVE_ON_LINES[moveOn])}`;
       transcript.push({ role: "interviewer", text: reply });
       interviewerTurns++;
       // The interviewer ended the call itself; give a late function call a moment to arrive.

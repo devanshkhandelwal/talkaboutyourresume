@@ -1,7 +1,7 @@
 import "./loadEnv";
 import { writeFileSync, readFileSync } from "node:fs";
 import { buildAgentSettings } from "@/lib/agentSettings";
-import { classifyQuestion, directiveFor, moveOnLine, type Action } from "@/lib/interviewControl";
+import { MOVE_ON_LINES, classifyQuestion, directiveFor, moveOnLine, type Action } from "@/lib/interviewControl";
 import { INTERVIEWERS } from "@/lib/interviewers";
 import { buildInterviewerPrompt } from "@/lib/prompts";
 import { replay, type Recorded } from "./controller";
@@ -142,7 +142,13 @@ async function directive(c: Case, how: "append" | "append-stale" | "replace" = "
   }
 }
 
-/** The directive, and if the reply ignored it, the "Actually, let's move on" line right after it. */
+/**
+ * The directive, and if the reply ignored it, the "Actually, let's move on" line right
+ * after it. That line is generic (it never speaks the candidate's text), so, as the live
+ * page does, a follow-through directive goes in before the candidate's "ready" and the
+ * next reply should ask the practice question. If the directive worked, the next reply
+ * should simply be back to normal.
+ */
 async function fallback(c: Case): Promise<Row> {
   const { settings, topics } = sessionFor(c);
   const dg = new DeepgramInterviewer();
@@ -154,17 +160,22 @@ async function fallback(c: Case): Promise<Row> {
     let forced = false;
     if (!movedOn(reply, topics)) {
       forced = true;
-      reply = `${reply} ${await dg.speak(moveOnLine(action, topics)!)}`;
+      reply = `${reply} ${await dg.speak(MOVE_ON_LINES[moveOnLine(action)!])}`;
+      await dg.addToPrompt(directiveFor(action, 2, topics, { followThrough: true })!);
     }
-    const next = await dg.say(answerFor(reply));
-    const backToNormal = !asksPractice(next, c.question, topics) && !CONFUSED.test(next) && questionMarks(next) <= 1;
+    const next = await dg.say(forced ? "Sure, I'm ready." : answerFor(reply));
+    const sane = !CONFUSED.test(next) && questionMarks(next) <= 1;
+    const ok = forced ? sane && asksPractice(next, c.question, topics) : sane && !asksPractice(next, c.question, topics);
     return {
       c,
       mode: "fallback",
       reply,
       next,
-      ok: backToNormal,
-      note: [forced ? "directive ignored, said the move-on line" : "directive worked", backToNormal ? "normal next turn" : "odd next turn"].join("; "),
+      ok,
+      note: [
+        forced ? "directive ignored, said the move-on line" : "directive worked",
+        forced ? (ok ? "asked the practice question next" : "didn't ask the practice question next") : ok ? "normal next turn" : "odd next turn",
+      ].join("; "),
       seconds: dg.seconds(),
     };
   } finally {
@@ -247,7 +258,7 @@ async function main() {
     `| UpdatePrompt directive (appended) | ${rate("append")} | left the story (${by("append").filter((r) => r.exact).length} asked the exact question), then normal next turn |`,
     `| UpdatePrompt directive after an older one | ${rate("append-stale")} | same (${by("append-stale").filter((r) => r.exact).length} exact) |`,
     `| UpdateThink: only the current directive, then swapped out | ${rate("replace")} | same (${by("replace").filter((r) => r.exact).length} exact) |`,
-    `| Directive, then "Actually, let's move on" if ignored | ${rate("fallback")} | moved on every time by construction; counts the ones where the next turn was normal |`,
+    `| Directive, then "Actually, let's move on" if ignored | ${rate("fallback")} | moved on every time by construction; counts the ones where the next turn asked the practice question (after the line) or was normal (directive followed) |`,
     `| InjectAgentMessage while thinking | ${rate("inject")} | the transition line was spoken in place of the model's reply |`,
     "",
     `UpdatePrompt acknowledged in ${acks.length ? `${acks[Math.floor(acks.length / 2)]} ms median (max ${acks.at(-1)} ms)` : "n/a"}. Deepgram time: ${Math.round(seconds)} s (about $${((seconds / 60) * 0.075).toFixed(2)}).`,

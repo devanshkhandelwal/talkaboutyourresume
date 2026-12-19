@@ -21,6 +21,8 @@ const KEYS = {
   report: "tayr.report",
   /** Plain text of the resume, kept apart from the profile so it isn't sent with every request. */
   resumeText: "tayr.resumeText",
+  /** /api/resume's signature for the profile, which /api/session and the voice relay check. */
+  profileSignature: "tayr.profileSig",
   /** The answer to retry, set by the results page. Kept out of the URL so a link can't carry it. */
   retry: "tayr.retry",
 } as const;
@@ -48,7 +50,10 @@ export const store = {
   clearProfile: () => {
     write(KEYS.profile, null);
     write(KEYS.resumeText, null);
+    write(KEYS.profileSignature, null);
   },
+  getProfileSignature: () => read<string>(KEYS.profileSignature),
+  setProfileSignature: (s: string | null) => write(KEYS.profileSignature, s),
   getResumeText: () => read<string>(KEYS.resumeText),
   setResumeText: (t: string | null) => write(KEYS.resumeText, t),
   getSetup: () => read<SetupChoice>(KEYS.setup),
