@@ -7,6 +7,22 @@ import { costBreakdown, costLedger, minutesSeconds, money } from "@/lib/cost";
  * Running cost of the interview, for the call header. Tap for a voice vs. Claude
  * breakdown (tap again, tap outside or press Esc to close). Works the same on touch.
  */
+/**
+ * Costs are for the builder, not the candidate: a ticking price in a mock interview
+ * adds stress. Shown only in a browser that opted in with ?costs=1 (?costs=0 turns it off).
+ */
+export function showCosts(): boolean {
+  if (typeof window === "undefined") return false;
+  const q = new URLSearchParams(window.location.search).get("costs");
+  try {
+    if (q === "1") localStorage.setItem("showCosts", "1");
+    if (q === "0") localStorage.removeItem("showCosts");
+    return localStorage.getItem("showCosts") === "1";
+  } catch {
+    return q === "1";
+  }
+}
+
 export function LiveCost({ voiceOpenedAt }: { voiceOpenedAt: () => number | null }) {
   const [, setTick] = useState(0);
   // Where the breakdown opens: under the button, kept 16px inside the screen edges.

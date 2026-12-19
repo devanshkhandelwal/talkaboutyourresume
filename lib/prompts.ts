@@ -272,12 +272,16 @@ IMPORTANT NEW RULE. The interview is now closing: you have just asked the candid
 export const GOODBYE_LINE = "Thanks again for your time today, and have a great day.";
 
 // When the candidate goes quiet, the app (not the model: Deepgram only replies to
-// speech) says these after the interviewer finishes talking: a nudge after 10 s of
-// silence, a warning after 30 s more, and it ends the interview 5 s after that.
+// speech) says these after the interviewer finishes talking: a nudge after 20 s of
+// silence, a warning after 40 s more, and it ends the interview 15 s after that.
+// Thinking about a story takes a while, so the first nudge waits. "Give me a moment"
+// (the button, or saying it) skips the nudge and waits momentMs before the warning.
 // Any speech starts the count over. See watchSilence in lib/voice/agent.ts.
-export const SILENCE = { nudgeMs: 10_000, warnMs: 30_000, endMs: 5_000 };
+export const SILENCE = { nudgeMs: 20_000, warnMs: 40_000, endMs: 15_000, momentMs: 90_000 };
+/** The candidate asked for time: "give me a second", "let me think", and so on. */
+export const ASKS_FOR_TIME = /\b(give me a (sec(ond)?|moment|minute)|let me think|one (sec(ond)?|moment)|hold on|just a (sec(ond)?|moment))\b/i;
 export const SILENCE_LINES = {
-  nudge: "Take your time. Want me to repeat the question?",
+  nudge: "No rush. If it helps, I can repeat the question.",
   /** At the close, after "what questions do you have for me?". */
   nudgeClosing: "Take your time. And if you don't have any questions, that's fine too.",
   nudgeMuted: "Looks like you're on mute. Unmute whenever you're ready.",

@@ -6,14 +6,14 @@ import Link from "next/link";
 import { SignInButton } from "@clerk/nextjs";
 import { Avatar } from "@/components/Avatar";
 import { authEnabled } from "@/lib/authConfig";
-import { LiveCost } from "@/components/LiveCost";
+import { LiveCost, showCosts } from "@/components/LiveCost";
 import { MicLevel } from "@/components/MicLevel";
 import { costLedger } from "@/lib/cost";
 import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
 import { DEFAULT_POLICY, InterviewController, RETRY_POLICY, topicsOf } from "@/lib/interviewControl";
 import { crisisLevel, isCrisisReply } from "@/lib/crisis";
-import { CLOSING_LINE, GOODBYE, RETRY_CLOSING_LINE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
+import { ASKS_FOR_TIME, CLOSING_LINE, GOODBYE, RETRY_CLOSING_LINE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
 import { store } from "@/lib/store";
 import { InterviewAgent, type AgentStatus } from "@/lib/voice/agent";
@@ -359,6 +359,8 @@ export default function InterviewPage() {
           if (wellbeing.current) return;
           // A silence nudge isn't a reply: keep it out of the controller and the close.
           if (line.role === "assistant" && silenceLines.has(line.content)) return;
+          // "Give me a second" out loud gets the same long pause as the button.
+          if (line.role === "user" && ASKS_FOR_TIME.test(line.content) && line.content.split(/\s+/).length <= 12) agentRef.current?.giveMoment();
           if (controller && !wrapping.current) {
             if (line.role === "user") controller.onCandidate(line.content);
             else controller.onInterviewer(line.content);
@@ -366,7 +368,9 @@ export default function InterviewPage() {
           if (!wrapping.current || line.role !== "assistant" || saidGoodbye.current) return;
           if (GOODBYE.test(line.content)) {
             saidGoodbye.current = true;
-            timers.current.push(setTimeout(() => finishRef.current(), 5000));
+            // Let the goodbye finish playing, with a cap in case its audio never ends.
+            agentRef.current?.afterThisReply(() => finishRef.current());
+            timers.current.push(setTimeout(() => finishRef.current(), 20_000));
           } else if (line.content === CLOSING_LINE || line.content === RETRY_CLOSING_LINE) {
             repliesAfterClose.current = 0;
           } else if (repliesAfterClose.current !== null && ++repliesAfterClose.current >= 2) {
@@ -477,6 +481,7 @@ export default function InterviewPage() {
 
   function takeMoment() {
     agentRef.current?.say("moment");
+    agentRef.current?.giveMoment();
   }
 
   if (!loaded) return null;
@@ -535,7 +540,7 @@ export default function InterviewPage() {
           <span aria-label="Current time" style={{ fontVariantNumeric: "tabular-nums", fontWeight: 600, fontSize: "1.0625rem", whiteSpace: "nowrap" }}>
             {now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
           </span>
-          {phase === "live" && <LiveCost voiceOpenedAt={() => agentRef.current?.voiceOpenedAt() ?? null} />}
+          {phase === "live" && showCosts() && <LiveCost voiceOpenedAt={() => agentRef.current?.voiceOpenedAt() ?? null} />}
           {canFullscreen && (
             <button
               type="button"

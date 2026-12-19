@@ -12,7 +12,7 @@ import { PixelCalendar } from "@/components/PixelCalendar";
 import { store } from "@/lib/store";
 import { recording } from "@/lib/voice/recording";
 import { AudioPlayer } from "@/components/AudioPlayer";
-import { CostRows } from "@/components/LiveCost";
+import { CostRows, showCosts } from "@/components/LiveCost";
 import { Highlighted } from "@/components/FillerWords";
 import { ResumeHeatmap } from "@/components/ResumeHeatmap";
 import { ScheduleNext } from "@/components/ScheduleNext";
@@ -496,7 +496,7 @@ export default function FeedbackPage() {
 
         <aside aria-label="Your practice" className="aside-sticky">
           {report && total > 0 && !noReport && <SaveInterview session={session} report={report} />}
-          {cost && !wellbeing && (cost.voiceMs > 0 || cost.claude.length > 0) && (
+          {cost && !wellbeing && showCosts() && (cost.voiceMs > 0 || cost.claude.length > 0) && (
             <section aria-labelledby="cost-title" className="card" style={{ padding: 20 }}>
               <h2 id="cost-title" style={{ margin: "0 0 10px", fontSize: "1.125rem", fontWeight: 600 }}>
                 What this interview cost
