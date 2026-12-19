@@ -263,10 +263,24 @@ export default function FeedbackPage() {
         </h1>
 
         {wellbeing && (
-          <p style={{ fontSize: "1.125rem" }}>
-            Something you said made us stop the mock interview. You don&apos;t have to go through hard things alone: in the US you can call or text{" "}
-            <a href="tel:988">988</a> (Suicide &amp; Crisis Lifeline) any time, or reach out to someone you trust. If you&apos;re in immediate danger, call your local emergency number.
-          </p>
+          <section aria-label="Where to find support" style={{ fontSize: "1.125rem" }}>
+            <p>
+              Something you said made us stop the mock interview, so there&apos;s no feedback for it. You don&apos;t have to go through hard things alone. Free, confidential support, any time:
+            </p>
+            <ul style={{ margin: "12px 0 0", paddingLeft: 22, display: "flex", flexDirection: "column", gap: 10 }}>
+              <li>
+                <strong>In the US:</strong> call or text <a href="tel:988">988</a> (Suicide &amp; Crisis Lifeline).
+              </li>
+              <li>
+                <strong>Anywhere else:</strong> find a helpline in your country at{" "}
+                <a href="https://findahelpline.com" target="_blank" rel="noopener noreferrer">findahelpline.com</a>.
+              </li>
+              <li>
+                <strong>If you&apos;re in immediate danger:</strong> call your local emergency number, such as 911 in the US and Canada, 999 in the UK, or 112 in the EU and India.
+              </li>
+            </ul>
+            <p style={{ marginTop: 12 }}>Reaching out to someone you trust helps too. Practice again only when you feel ready.</p>
+          </section>
         )}
 
         {conduct && (
@@ -301,7 +315,7 @@ export default function FeedbackPage() {
           </p>
         )}
 
-        {report && (
+        {report && !noReport && (
           <>
             <p style={{ margin: "16px 0 0", fontSize: "1.1875rem", color: "var(--ink-2)" }}>{report.summary}</p>
 
@@ -387,7 +401,7 @@ export default function FeedbackPage() {
         <details style={{ marginTop: 20 }}>
           <summary style={{ cursor: "pointer", fontWeight: 600, textDecoration: "underline", textUnderlineOffset: 3 }}>Read the full transcript</summary>
           <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 10 }}>
-            {fillers.total > 0 && (
+            {fillers.total > 0 && !wellbeing && (
               <p className="subtle" style={{ margin: 0 }}>
                 Your filler words are <mark className="filler">highlighted</mark>.
               </p>
@@ -395,7 +409,7 @@ export default function FeedbackPage() {
             {session.transcript.map((l, i) => (
               <p key={i} style={{ margin: 0 }}>
                 <strong>{l.role === "user" ? "You" : "Interviewer"}:</strong>{" "}
-                <span className="muted">{l.role === "user" ? <Highlighted text={l.content} matches={fillers.matches[i]} /> : l.content}</span>
+                <span className="muted">{l.role === "user" ? <Highlighted text={l.content} matches={wellbeing ? undefined : fillers.matches[i]} /> : l.content}</span>
               </p>
             ))}
             <button className="btn btn-light btn-sm" style={{ alignSelf: "flex-start" }} onClick={downloadTranscript}>
@@ -410,7 +424,8 @@ export default function FeedbackPage() {
           </Link>
         </p>
 
-        {/* A light card: the email ask shouldn't outweigh practicing again. */}
+        {/* A light card: the email ask shouldn't outweigh practicing again. Not after a wellbeing exit. */}
+        {!wellbeing && (
         <section aria-labelledby="save-title" className="card" style={{ marginTop: 40, padding: 28 }}>
           {saved === "done" ? (
             <p className="display" style={{ fontSize: "1.5rem" }}>You&apos;re on the list. Thanks for trying it!</p>
@@ -442,12 +457,13 @@ export default function FeedbackPage() {
             </form>
           )}
         </section>
+        )}
 
         </div>
 
         <aside aria-label="Your practice" className="aside-sticky">
           {report && total > 0 && !noReport && <SaveInterview session={session} report={report} />}
-          {cost && (cost.voiceMs > 0 || cost.claude.length > 0) && (
+          {cost && !wellbeing && (cost.voiceMs > 0 || cost.claude.length > 0) && (
             <section aria-labelledby="cost-title" className="card" style={{ padding: 20 }}>
               <h2 id="cost-title" style={{ margin: "0 0 10px", fontSize: "1.125rem", fontWeight: 600 }}>
                 What this interview cost

@@ -17,7 +17,8 @@
     "eval:relay": "tsx evals/relay.ts",
     "eval:token": "tsx evals/token.ts",
     "eval:lateresume": "tsx evals/lateresume.ts",
-    "eval:injection": "tsx evals/injection.ts"
+    "eval:injection": "tsx evals/injection.ts",
+    "eval:fairness": "tsx evals/fairness.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.133.0",
