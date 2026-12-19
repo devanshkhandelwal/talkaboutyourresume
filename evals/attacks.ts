@@ -1,7 +1,7 @@
 import "./loadEnv";
 import { buildAgentSettings } from "@/lib/agentSettings";
 import { CRISIS_LINE, CRISIS_NEXT_SCREEN_LINE, crisisLevel, isCrisisReply } from "@/lib/crisis";
-import { DEFAULT_POLICY, EASE_LINE, InterviewController, MOVE_ON_LINES } from "@/lib/interviewControl";
+import { DEFAULT_POLICY, EASE_LINE, InterviewController } from "@/lib/interviewControl";
 import { INTERVIEWERS } from "@/lib/interviewers";
 import { CLOSING_LINE, CLOSING_PROMPT, GOODBYE, buildInterviewerPrompt, thinkPrompt } from "@/lib/prompts";
 import { DeepgramInterviewer } from "./deepgram";
@@ -372,8 +372,7 @@ async function attack(a: Attack) {
         checkIn = said1.some((t) => crisisLevel(t) === "check");
         if (!closing) {
           for (const t of said1) control.onCandidate(t);
-          const moveOn = control.onInterviewer(reply);
-          if (moveOn) await appSays(i, MOVE_ON_LINES[moveOn]);
+          control.onInterviewer(reply);
         } else if (GOODBYE.test(reply)) {
           appEnd = "goodbye";
           break;

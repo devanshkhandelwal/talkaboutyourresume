@@ -38,6 +38,8 @@ export type SilenceWatch = {
   nudgeMs: number;
   warnMs: number;
   endMs: number;
+  /** After "give me a moment": how long before the warning (no nudge). */
+  momentMs: number;
   /** The line the interviewer says for a step. */
   line: (step: "nudge" | "warn", muted: boolean) => AppLineId;
 };
@@ -59,6 +61,8 @@ const ROLLOVER_PREPARE_MS = 225_000;
 const ROLLOVER_FORCE_MS = 275_000;
 /** 100 ms of 16 kHz, 16-bit mono silence, to keep a waiting connection alive. */
 const SILENCE = new ArrayBuffer(3200);
+/** About 2 s of mic audio waiting to go out: past this the network is stalled. */
+const MAX_BUFFERED_AUDIO = 64 * 1024;
 /** The wellbeing exit ends the call by then even if CRISIS_LINE couldn't be said; the results page has the same help. */
 const WELLBEING_MAX_MS = 60_000;
 
@@ -93,6 +97,14 @@ export class InterviewAgent {
   private agentSpeaking = false;
   // Stats for nerds: when the candidate's current turn started, response times, audio received.
   private userTurnStartedAt: number | null = null;
+  /** Runs once the reply now being spoken has finished playing (see afterThisReply). */
+  private afterReply: (() => void) | null = null;
+  /** The next silence wait is the long one after "give me a moment". */
+  private momentNext = false;
+  /** The candidate is in the middle of an answer (started talking, not transcribed yet). */
+  get candidateAnswering() {
+    return this.userTurnStartedAt !== null;
+  }
   private latencies: TurnLatency[] = [];
   private interviewerSamples = 0;
   private agentThinking = false;
@@ -182,6 +194,9 @@ export class InterviewAgent {
       // Keep sending while muted: the mic track is disabled, so this is silence, and
       // Deepgram closes sessions that receive no audio for a while.
       if (this.ws?.readyState !== WebSocket.OPEN) return;
+      // The network is stalled: drop this frame instead of queueing it. Otherwise seconds
+      // of audio pile up and arrive in one burst when it recovers, over the relay's limit.
+      if (this.ws.bufferedAmount > MAX_BUFFERED_AUDIO) return;
       // Once the wellbeing exit starts, the interview is over: silence, so nothing the
       // candidate says starts another reply or talks over CRISIS_LINE.
       this.ws.send(this.wellbeing === "off" ? ev.data : new ArrayBuffer(ev.data.byteLength));
@@ -455,6 +470,7 @@ export class InterviewAgent {
         this.stopPlayback();
         this.clearSilence();
         this.silenceStep = 0;
+        this.momentNext = false;
         this.agentSpeaking = false;
         this.userSpokeSinceAgent = true;
         // The first start since their last turn; pauses mid-answer don't reset it.
@@ -494,6 +510,12 @@ export class InterviewAgent {
           if (this.pendingClose) this.flushClose();
           // If the interviewer just said its closing line, hang up shortly after.
           if (this.pendingEnd) this.scheduleEnd(600);
+          // A goodbye has finished playing (afterThisReply).
+          if (this.afterReply) {
+            const done = this.afterReply;
+            this.afterReply = null;
+            setTimeout(done, 600);
+          }
           // ...and a good moment to move to the next relay connection, if one is waiting.
           this.trySwitch();
           // Their turn: start counting silence.
@@ -712,9 +734,11 @@ export class InterviewAgent {
     this.clearSilence();
     const w = this.silence;
     if (!w || this.ended || this.pendingEnd || this.wellbeing !== "off") return;
-    const ms = [w.nudgeMs, w.warnMs, w.endMs][this.silenceStep];
+    const ms = this.momentNext ? w.momentMs : [w.nudgeMs, w.warnMs, w.endMs][this.silenceStep];
     this.silenceTimer = setTimeout(() => {
       this.silenceTimer = null;
+      // Used up only when it runs out: the interviewer's "take your time" re-arms it first.
+      this.momentNext = false;
       if (this.ended || this.pendingEnd || this.agentSpeaking || this.agentThinking || this.userSpokeSinceAgent) return;
       if (this.silenceStep >= 2) return this.events.onSilenceEnd?.();
       const line = w.line(this.silenceStep === 0 ? "nudge" : "warn", this.muted);
@@ -723,6 +747,21 @@ export class InterviewAgent {
       this.lastClose = null;
       this.say(line);
     }, ms);
+  }
+
+  /**
+   * The candidate asked for a moment: no nudge, and a long wait before the warning.
+   * Starts when the interviewer next finishes talking (its "take your time"), or now
+   * if it's quiet.
+   */
+  afterThisReply(done: () => void) {
+    this.afterReply = done;
+  }
+
+  giveMoment() {
+    this.silenceStep = 1;
+    this.momentNext = true;
+    if (!this.agentSpeaking && !this.agentThinking && !this.injecting) this.armSilence();
   }
 
   private clearSilence() {

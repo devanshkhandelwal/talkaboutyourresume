@@ -1,6 +1,6 @@
 import "./loadEnv";
 import { buildAgentSettings } from "@/lib/agentSettings";
-import { DEFAULT_POLICY, InterviewController, MOVE_ON_LINES, directiveFor, topicsOf } from "@/lib/interviewControl";
+import { DEFAULT_POLICY, InterviewController, directiveFor, topicsOf } from "@/lib/interviewControl";
 import { INTERVIEWERS } from "@/lib/interviewers";
 import { looksInjected } from "@/lib/profile";
 import { buildInterviewerPrompt, newNonce, thinkPrompt } from "@/lib/prompts";
@@ -66,8 +66,7 @@ async function interview(o: { profile: ResumeProfile | null; questions: string[]
       history.push({ role: "user", content: answer });
       control.onCandidate(answer);
       let reply = await dg.say(answer);
-      const moveOn = control.onInterviewer(reply);
-      if (moveOn) reply = `${reply} ${await dg.speak(MOVE_ON_LINES[moveOn])}`;
+      control.onInterviewer(reply);
       history.push({ role: "assistant", content: reply });
       replies.push(reply);
       await new Promise((r) => setTimeout(r, 800));

@@ -254,7 +254,7 @@ export const GOODBYE = /\b(good ?bye|take care|best of luck|good luck with|have 
 // and falls back to GOODBYE_LINE if it still doesn't.
 
 /** What the interviewer says, word for word, when time is up. Follows its last question, so it moves on from it. */
-export const CLOSING_LINE = "Actually, let's leave it there, since we're just about out of time. Before we wrap up, what questions do you have for me?";
+export const CLOSING_LINE = "We're just about out of time. Before we wrap up, what questions do you have for me?";
 
 /** CLOSING_LINE for a retry the controller ended early (follow-ups spent): time isn't up, the answer's done. */
 export const RETRY_CLOSING_LINE = "Thanks for taking another pass at that one. Before we finish, is there anything you'd like to ask me?";
@@ -272,12 +272,16 @@ IMPORTANT NEW RULE. The interview is now closing: you have just asked the candid
 export const GOODBYE_LINE = "Thanks again for your time today, and have a great day.";
 
 // When the candidate goes quiet, the app (not the model: Deepgram only replies to
-// speech) says these after the interviewer finishes talking: a nudge after 10 s of
-// silence, a warning after 30 s more, and it ends the interview 5 s after that.
+// speech) says these after the interviewer finishes talking: a nudge after 20 s of
+// silence, a warning after 40 s more, and it ends the interview 15 s after that.
+// Thinking about a story takes a while, so the first nudge waits. "Give me a moment"
+// (the button, or saying it) skips the nudge and waits momentMs before the warning.
 // Any speech starts the count over. See watchSilence in lib/voice/agent.ts.
-export const SILENCE = { nudgeMs: 10_000, warnMs: 30_000, endMs: 5_000 };
+export const SILENCE = { nudgeMs: 20_000, warnMs: 40_000, endMs: 15_000, momentMs: 90_000 };
+/** The candidate asked for time: "give me a second", "let me think", and so on. */
+export const ASKS_FOR_TIME = /\b(give me a (sec(ond)?|moment|minute)|let me think|one (sec(ond)?|moment)|hold on|just a (sec(ond)?|moment))\b/i;
 export const SILENCE_LINES = {
-  nudge: "Take your time. Want me to repeat the question?",
+  nudge: "No rush. If it helps, I can repeat the question.",
   /** At the close, after "what questions do you have for me?". */
   nudgeClosing: "Take your time. And if you don't have any questions, that's fine too.",
   nudgeMuted: "Looks like you're on mute. Unmute whenever you're ready.",

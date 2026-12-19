@@ -6,14 +6,14 @@ import Link from "next/link";
 import { SignInButton } from "@clerk/nextjs";
 import { Avatar } from "@/components/Avatar";
 import { authEnabled } from "@/lib/authConfig";
-import { LiveCost } from "@/components/LiveCost";
+import { LiveCost, showCosts } from "@/components/LiveCost";
 import { MicLevel } from "@/components/MicLevel";
 import { costLedger } from "@/lib/cost";
 import { MicCheck } from "@/lib/voice/level";
 import { getInterviewer } from "@/lib/interviewers";
 import { DEFAULT_POLICY, InterviewController, RETRY_POLICY, topicsOf } from "@/lib/interviewControl";
 import { crisisLevel, isCrisisReply } from "@/lib/crisis";
-import { CLOSING_LINE, GOODBYE, RETRY_CLOSING_LINE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
+import { ASKS_FOR_TIME, CLOSING_LINE, GOODBYE, RETRY_CLOSING_LINE, SILENCE, SILENCE_LINES, type InterviewMode } from "@/lib/prompts";
 import { IDLE, pendingResume } from "@/lib/pendingResume";
 import { store } from "@/lib/store";
 import { InterviewAgent, type AgentStatus } from "@/lib/voice/agent";
@@ -89,6 +89,8 @@ export default function InterviewPage() {
   const wellbeing = useRef(false);
   /** The candidate said something that may or may not be a crisis: check in on their next turn. */
   const checkIn = useRef(false);
+  /** The close is due: it goes out when the candidate next answers (see closeAfterThisAnswer). */
+  const timeUp = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const camStream = useRef<MediaStream | null>(null);
   const micCheckRef = useRef<MicCheck | null>(null);
@@ -315,6 +317,14 @@ export default function InterviewPage() {
       );
 
       controllerRef.current = controller;
+      // Time's nearly up and the candidate is answering: the reply only acknowledges the
+      // answer, then the closing line follows at the next pause (as a finished retry does).
+      const closeAfterThisAnswer = () => {
+        if (wrapping.current || wellbeing.current) return;
+        wrapping.current = true;
+        agentRef.current?.steer(controller.timeUp());
+        agentRef.current?.closeAtNextPause({ id: "closing" }, "closing");
+      };
       const agent = new InterviewAgent({
         onStatus: setStatus,
         onTurnStart: () => {
@@ -326,6 +336,7 @@ export default function InterviewPage() {
             return;
           }
           if (wrapping.current || !controller) return;
+          if (timeUp.current) return closeAfterThisAnswer();
           const steer = controller.beforeAnswer();
           if (steer) agentRef.current?.steer(steer);
           // A retry that's done (follow-ups spent, or they got flustered): the directive keeps this
@@ -348,17 +359,18 @@ export default function InterviewPage() {
           if (wellbeing.current) return;
           // A silence nudge isn't a reply: keep it out of the controller and the close.
           if (line.role === "assistant" && silenceLines.has(line.content)) return;
+          // "Give me a second" out loud gets the same long pause as the button.
+          if (line.role === "user" && ASKS_FOR_TIME.test(line.content) && line.content.split(/\s+/).length <= 12) agentRef.current?.giveMoment();
           if (controller && !wrapping.current) {
             if (line.role === "user") controller.onCandidate(line.content);
-            else {
-              const moveOn = controller.onInterviewer(line.content);
-              if (moveOn) agentRef.current?.sayAtNextPause(moveOn);
-            }
+            else controller.onInterviewer(line.content);
           }
           if (!wrapping.current || line.role !== "assistant" || saidGoodbye.current) return;
           if (GOODBYE.test(line.content)) {
             saidGoodbye.current = true;
-            timers.current.push(setTimeout(() => finishRef.current(), 5000));
+            // Let the goodbye finish playing, with a cap in case its audio never ends.
+            agentRef.current?.afterThisReply(() => finishRef.current());
+            timers.current.push(setTimeout(() => finishRef.current(), 20_000));
           } else if (line.content === CLOSING_LINE || line.content === RETRY_CLOSING_LINE) {
             repliesAfterClose.current = 0;
           } else if (repliesAfterClose.current !== null && ++repliesAfterClose.current >= 2) {
@@ -410,10 +422,18 @@ export default function InterviewPage() {
         setTimeout(() => {
           // A retry may have closed already (controller.closeDue).
           if (wrapping.current) return;
-          wrapping.current = true;
-          // The app, not the model, decides when to close (see CLOSING_LINE in lib/prompts.ts).
-          agent.closeAtNextPause({ id: "closing" }, "closing");
+          // The app, not the model, decides when to close (see CLOSING_LINE in lib/prompts.ts),
+          // but never right after a question: the reply to their current or next answer only
+          // acknowledges it, then the closing line follows.
+          timeUp.current = true;
+          if (agent.candidateAnswering) closeAfterThisAnswer();
         }, Math.max(30_000, maxMs - 2 * 60_000)),
+        // They haven't answered since: close at the next quiet moment after all.
+        setTimeout(() => {
+          if (wrapping.current || wellbeing.current) return;
+          wrapping.current = true;
+          agentRef.current?.closeAtNextPause({ id: "closing" }, "closing");
+        }, Math.max(45_000, maxMs - 60_000)),
         setTimeout(() => finishRef.current(), maxMs),
       );
     } catch (err) {
@@ -461,6 +481,7 @@ export default function InterviewPage() {
 
   function takeMoment() {
     agentRef.current?.say("moment");
+    agentRef.current?.giveMoment();
   }
 
   if (!loaded) return null;
@@ -519,7 +540,7 @@ export default function InterviewPage() {
           <span aria-label="Current time" style={{ fontVariantNumeric: "tabular-nums", fontWeight: 600, fontSize: "1.0625rem", whiteSpace: "nowrap" }}>
             {now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
           </span>
-          {phase === "live" && <LiveCost voiceOpenedAt={() => agentRef.current?.voiceOpenedAt() ?? null} />}
+          {phase === "live" && showCosts() && <LiveCost voiceOpenedAt={() => agentRef.current?.voiceOpenedAt() ?? null} />}
           {canFullscreen && (
             <button
               type="button"

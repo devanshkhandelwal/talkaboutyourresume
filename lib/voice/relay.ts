@@ -97,6 +97,12 @@ const MAX_PENDING_BYTES = 256 * 1024;
 /** Frames over the rate or size limits within DROP_WINDOW_MS before the connection is closed. */
 const MAX_DROPPED = 100;
 const DROP_WINDOW_MS = 10_000;
+/**
+ * Audio over the rate is dropped, and only closes the connection if it keeps coming
+ * this long: a browser catching up after a Wi-Fi stall sends a burst for a few
+ * seconds, and that isn't abuse.
+ */
+const AUDIO_OVER_RATE_MS = 60_000;
 const MAX_HISTORY_CHARS = 60_000;
 const START_TIMEOUT_MS = 10_000;
 /** How often a connection checks whether a newer part replaced it. */
@@ -201,10 +207,23 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
    * than MAX_DROPPED in a window). A full queue only drops: a browser catching up
    * after a network stall isn't abusing anything.
    */
+  let overRateSince = 0;
+  let lastOverRate = 0;
   const drop = (why: string) => {
     if (!loggedDrop) log("dropping frames", { session: o.sessionId.slice(0, 8), part: o.part, why });
     loggedDrop = true;
     if (why === "queue") return;
+    if (why === "audio-rate") {
+      const now = Date.now();
+      // A new run of over-rate audio if the last one ended more than 5 s ago.
+      if (now - lastOverRate > 5_000) overRateSince = now;
+      lastOverRate = now;
+      if (now - overRateSince > AUDIO_OVER_RATE_MS) {
+        log("audio over the rate for a minute; closing", { session: o.sessionId.slice(0, 8), part: o.part });
+        shutdown(RELAY_CLOSE.tooMuch, "Too much data.");
+      }
+      return;
+    }
     const now = Date.now();
     if (now - droppedSince > DROP_WINDOW_MS) {
       dropped = 0;
@@ -220,7 +239,8 @@ export async function runRelay(client: ClientSocket, o: RelayOptions): Promise<v
     if (closed) return;
     const size = Array.isArray(data) ? data.reduce((n, b) => n + b.byteLength, 0) : data.byteLength;
     if (isBinary) {
-      if (size > MAX_AUDIO_FRAME || !takeAudio(size)) return drop("audio");
+      if (size > MAX_AUDIO_FRAME) return drop("audio");
+      if (!takeAudio(size)) return drop("audio-rate");
     } else if (size > MAX_TEXT_FRAME || !takeText()) {
       return drop("text");
     }
