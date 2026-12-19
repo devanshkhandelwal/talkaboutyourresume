@@ -350,10 +350,7 @@ export default function InterviewPage() {
           if (line.role === "assistant" && silenceLines.has(line.content)) return;
           if (controller && !wrapping.current) {
             if (line.role === "user") controller.onCandidate(line.content);
-            else {
-              const moveOn = controller.onInterviewer(line.content);
-              if (moveOn) agentRef.current?.sayAtNextPause(moveOn);
-            }
+            else controller.onInterviewer(line.content);
           }
           if (!wrapping.current || line.role !== "assistant" || saidGoodbye.current) return;
           if (GOODBYE.test(line.content)) {
