@@ -52,7 +52,10 @@ const enforcedPolicy = ["frame-ancestors 'none'", "object-src 'none'", "base-uri
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  serverExternalPackages: ["unpdf", "mammoth"],
+  // ws stays out of the bundle: bundled, its optional `require("bufferutil")` resolves to an
+  // empty module instead of throwing, so unmasking any client frame of 32+ bytes crashes the
+  // relay ("b.unmask is not a function") and Deepgram never gets audio.
+  serverExternalPackages: ["unpdf", "mammoth", "ws"],
   async headers() {
     return [
       {
